@@ -29,9 +29,10 @@
 #include <ostream>
 #include <vector>
 
-#include <decision_tree.hpp>
-
 namespace PhantomX {
+
+// Forward declaration
+class decision_tree;
 
 // ----------------------------------------------------------------------------
 // boost
@@ -58,29 +59,23 @@ struct boost {
     // Reads `ensemble_` and `goal_id_` when predicting.
     class thinker;
 
-    // ------------------------------------------------------------------------
-    // Public type aliases
-    // ------------------------------------------------------------------------
-
-    // The collection of decision-tree models that make up the gradient
-    // boosting ensemble. One entry per boosting stage.
-    using ensemble = std::vector<decision_tree>;
-
 private:
 
     // ------------------------------------------------------------------------
     // State
     // ------------------------------------------------------------------------
 
+    // The collection of decision-tree models that make up the gradient
+    // boosting ensemble. One entry per boosting stage.
+    // The decision-tree models that make up the boosting model,
+    // ordered by boosting stage. Populated by `boost::learner` and consumed
+    // by `boost::thinker`.
+    std::vector<decision_tree> ensemble_;
+
     // The goal/target id of the boosting model. Identifies which goal this
     // ensemble was trained for. Kept in sync with
     // `boost::learner::goal_id_`.
     std::uint64_t goal_id_;
-
-    // The decision-tree models that make up the gradient boosting model,
-    // ordered by boosting stage. Populated by `boost::learner` and consumed
-    // by `boost::thinker`.
-    ensemble ensemble_;
 
 public:
 
