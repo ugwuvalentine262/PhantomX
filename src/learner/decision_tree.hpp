@@ -320,10 +320,7 @@ public:
     // Public interface
     // ------------------------------------------------------------------------
 
-    // Runs the main learning algorithm for the decision-tree model on the
-    // samples given by `_samples` (indexes into the dataset) and returns the
-    // learned decision tree.
-    //
+    // Runs the main learning algorithm for the decision-tree model.
     // The tree is built in nodes_ and leafs_, which are then moved into the
     // returned object, so the learner holds no tree afterwards. Calling
     // learn() again starts from scratch; the hyper-parameters are kept.

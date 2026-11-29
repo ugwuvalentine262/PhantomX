@@ -132,7 +132,8 @@ int decision_tree::learner::recursive_greedy_splitting(state& _state,
     // of its two branches is strictly greater than the score of the branch
     // being split. The root branch has score 0, so only a split with a positive
     // score is accepted at the root.
-    if (best_split.score > _branch.score) {
+    if (_branch.k < config_.args.size() ||
+        best_split.score > _branch.score) {
         // The evaluation order of the two recursive calls is unspecified in
         // C++. This does not matter: each call returns its own node index, so
         // the tree is correct whichever branch is built first.
@@ -578,16 +579,19 @@ decision_tree::learner::split decision_tree::learner::divide(const indexes& _sam
 // Calls the main learning algorithm for the decision-tree model and returns
 // the learned tree.
 //
-// `_samples` holds the indexes of the dataset samples to train on. The
-// returned decision_tree holds the learned nodes and leaves (the root is
-// node 0).
-//
 // The tree is built in the learner's own nodes_ and leafs_, which are then
 // moved into the returned object. This is intentional: moving transfers
 // ownership without copying the model data. The learner may be reused after
 // the move; its working vectors are valid moved-from containers and are
 // populated by the next training call. The hyper-parameters are kept.
 decision_tree decision_tree::learner::learn(indexes _samples) {
+
+    // `samples` holds the indexes of the dataset samples to train on. The
+    // returned decision_tree holds the learned nodes and leaves (the root is
+    // node 0).
+    indexes samples(dataset_.size());
+    std::iota(samples.begin(), samples.end(), 0);
+
     // The root has no parent split, so a default (empty) split is used.
     split null_split;
 
