@@ -55,7 +55,9 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include <dataset.hpp>
+#include <configuration.hpp>
+
+#include "dataset.hpp"
 
 using json = nlohmann::json;
 

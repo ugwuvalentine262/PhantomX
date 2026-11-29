@@ -45,10 +45,12 @@
 #include <istream>
 #include <vector>
 
-#include <configuration.hpp>
 #include <indexes.hpp>
 
 namespace PhantomX {
+
+// Forward declaration
+class configuration;
 
 // ----------------------------------------------------------------------------
 // dataset

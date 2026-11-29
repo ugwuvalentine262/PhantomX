@@ -61,6 +61,8 @@
 
 #include <picosha2/picosha2.h>
 
+#include "thinker/boost.hpp"
+
 namespace PhantomX {
 
 namespace {

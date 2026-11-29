@@ -47,8 +47,7 @@
 #include <ostream>
 #include <vector>
 
-#include <configuration.hpp>
-#include <indexes.hpp>
+#include "indexes.hpp"
 
 namespace PhantomX {
 
@@ -114,11 +113,11 @@ struct decision_tree {
 
         // Writes the leaf data to the specified output-stream.
         // Returns true iff the operation completed successfully.
-        bool write(std::ostream& _os) const;
+        bool write(std::ostream&) const;
 
         // Reads the leaf data from the specified input-stream.
         // Returns true iff the operation completed successfully.
-        bool read(std::istream& _is);
+        bool read(std::istream&);
     };
 
     // ------------------------------------------------------------------------
@@ -152,12 +151,12 @@ public:
     // Writes the nodes and leaf data of the decision-tree
     // to the specified output-stream. Returns true iff the
     // operation completed successfully.
-    bool write(std::ostream& _os) const;
+    bool write(std::ostream&) const;
 
     // Reads the nodes and leaf data of the decision-tree
     // from the specified input-stream. Returns true iff the
     // operation completed successfully.
-    bool read(std::istream& _is);
+    bool read(std::istream&);
 };
 
 } // namespace PhantomX
