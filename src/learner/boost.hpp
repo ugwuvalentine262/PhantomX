@@ -57,12 +57,6 @@ class boost::learner {
     // boosting for.
     const uint64_t goal_id_;
 
-    // -------- Outputs ------- //
-
-    // The ensemble of decision trees produced by the learning algorithm,
-    // one tree per boosting stage. Mirrors `boost::ensemble_`.
-    boost::ensemble ensemble_;
-
     // -------- Hyper-parameters ------- //
 
     // The number of features to be considered

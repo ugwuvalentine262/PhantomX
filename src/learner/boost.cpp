@@ -16,9 +16,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <numeric>
-#include <chrono>
-
-#include <thinker/decision_tree.hpp>
+#include <cmath>
 
 #include "decision_tree.hpp"
 #include "boost.hpp"
@@ -189,19 +187,20 @@ float boost::learner::get_min_accuracy() const
 // time, and returns the resulting `boost` object.
 boost boost::learner::learn()
 {
+    report.clear();
+
     // Invalid dataset or configuration?
     if (!static_cast<bool>(dataset_) ||
         !static_cast<bool>(config_)) {
         return {};
     }
 
+    decision_tree::learner::report dt_rpt;
+
+    boost boost { .goal_id_ = goal_id_ };
+
     decision_tree::learner::weights weights(
         dataset_.size(), 1.0 / dataset_.size());
-
-    temporary temp;
-
-    indexes samples(dataset_.size());
-    std::iota(samples.begin(), samples.end(), 0);
 
     decision_tree::learner dtl(dataset_, config_, weights);
 
@@ -211,27 +210,32 @@ boost boost::learner::learn()
     dtl.set_min_samples_leaf(get_min_samples_leaf());
     dtl.set_max_features(get_max_features())
 
-    float accuracy = 0.0;
-    int population = 0;
-
     // Stop training only when we have reached a desirable accuracy,
     // or we have hit the limit of the maximum population.
     while (accuracy < min_accuracy_ &&
-        population < max_population_) {
+        population < max_population_) 
+    {
+        // Add the trained tree to the ensemble.
+        boost.ensemble.push_back(dtl.learn(dt_rpt));
 
-            // Add the trained tree to the ensemble.
-            ensemble_.push_back(dtl.learn(samples));
+        // Evaluate ensemble.
+        boost::eval e = boost.evaluate(dataset_, config_);
 
-            // Evaluate ensemble's accuracy.
-            evaluate(ensemble_);
+        // Modify the sample weights with respect to
+        // the their classification weights.
+        reweigh(weights, e.misclassified);
 
-            ++population;
+        // Append accuracy.
+        report.accuracy.push_back(e.accuracy);
+        // Update population count.
+        report.population++;
+
+        // Append report for the newly trained
+        // decision tree model.
+        report.dt_reports.push_back(dt_rpt);
     }
 
-    return boost {
-        .goal_id_ = goal_id_,
-        .ensemble_ = std::move(ensemble_)
-    };
+    return boost;
 }
 
 } // namespace PhantomX
