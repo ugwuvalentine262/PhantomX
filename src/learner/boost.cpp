@@ -13,10 +13,11 @@
 //
 // ============================================================================
 
-#include <cstdint>
-#include <stdexcept>
-#include <numeric>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <utility>
 
 #include "decision_tree.hpp"
 #include "boost.hpp"
@@ -184,10 +185,20 @@ float boost::learner::get_min_accuracy() const
 
 // Trains the boosting model: grows up to `max_population_` decision trees
 // for the goal `goal_id_`, pushes them into `ensemble_` one stage at a
-// time, and returns the resulting `boost` object.
-boost boost::learner::learn()
+// time, evaluates the growing ensemble, and returns the resulting model.
+//
+// The caller-provided JSON report is rebuilt for this training run. Each
+// decision tree is trained using the current sample-weight distribution. Once
+// that tree has been added, the complete ensemble is evaluated. Misclassified
+// samples then receive new weights before the next tree is trained.
+boost boost::learner::learn(nlohmann::json& _report)
 {
-    report.clear();
+    // Always return a predictable report shape, including when validation
+    // below rejects the dataset or configuration.
+    _report = nlohmann::json::object();
+    _report["population"] = 0;
+    _report["accuracy"] = nlohmann::json::array();
+    _report["decision_tree_reports"] = nlohmann::json::array();
 
     // Invalid dataset or configuration?
     if (!static_cast<bool>(dataset_) ||
@@ -195,10 +206,12 @@ boost boost::learner::learn()
         return {};
     }
 
-    decision_tree::learner::report dt_rpt;
+    boost model;
+    model.goal_id_ = goal_id_;
 
-    boost boost { .goal_id_ = goal_id_ };
-
+    // Start with a uniform distribution. Every sample has the same influence
+    // on the first tree; later iterations selectively replace the weights of
+    // misclassified samples and then normalize the complete vector.
     decision_tree::learner::weights weights(
         dataset_.size(), 1.0 / dataset_.size());
 
@@ -208,34 +221,61 @@ boost boost::learner::learn()
     dtl.set_growth_rate(get_growth_rate());
     dtl.set_min_samples_split(get_min_samples_split());
     dtl.set_min_samples_leaf(get_min_samples_leaf());
-    dtl.set_max_features(get_max_features())
+    dtl.set_max_features(get_max_features());
 
-    // Stop training only when we have reached a desirable accuracy,
-    // or we have hit the limit of the maximum population.
-    while (accuracy < min_accuracy_ &&
-        population < max_population_) 
-    {
-        // Add the trained tree to the ensemble.
-        boost.ensemble.push_back(dtl.learn(dt_rpt));
+    float accuracy = 0.0f;
+    int population = 0;
 
-        // Evaluate ensemble.
-        boost::eval e = boost.evaluate(dataset_, config_);
+    // Stop when the ensemble reaches the requested accuracy or when the
+    // maximum number of trees has been trained.
+    while (accuracy < min_accuracy_ && population < max_population_) {
+        // Train exactly one tree using the current weight distribution. The
+        // decision-tree learner writes its own per-tree JSON report.
+        nlohmann::json tree_report;
+        decision_tree tree = dtl.learn(tree_report);
+        model.ensemble_.push_back(std::move(tree));
 
-        // Modify the sample weights with respect to
-        // the their classification weights.
-        reweigh(weights, e.misclassified);
+        // Evaluate the entire ensemble, not only the newly trained tree. This
+        // is the accuracy that controls the stopping condition and is also
+        // recorded in the boosting report.
+        const boost::eval evaluation = model.evaluate(dataset_, config_);
+        accuracy = evaluation.accuracy;
+        ++population;
 
-        // Append accuracy.
-        report.accuracy.push_back(e.accuracy);
-        // Update population count.
-        report.population++;
+        _report["accuracy"].push_back(accuracy);
+        _report["decision_tree_reports"].push_back(std::move(tree_report));
+        _report["population"] = population;
 
-        // Append report for the newly trained
-        // decision tree model.
-        report.dt_reports.push_back(dt_rpt);
+        // Reweight only samples returned by evaluate() as misclassified.
+        // For each such sample, replace its current weight with:
+        //
+        //     exp(sqrt(error_weight))
+        //
+        // Correctly classified samples retain their existing weights. The
+        // complete vector is normalized afterward so it again forms a valid
+        // distribution for the next decision tree.
+        for (const auto& misclassified : evaluation.misclassified) {
+            if (misclassified.sample >= weights.size()) continue;
+
+            // A valid misclassification margin is non-negative. Clamping also
+            // protects sqrt() if a manually constructed evaluation contains a
+            // small negative floating-point value.
+            const float error_weight =
+                std::max(0.0f, misclassified.error_weight);
+            weights[misclassified.sample] =
+                std::exp(std::sqrt(error_weight));
+        }
+
+        const double total_weight = std::accumulate(
+            weights.begin(), weights.end(), 0.0);
+        if (total_weight > 0.0) {
+            for (double& weight : weights) {
+                weight /= total_weight;
+            }
+        }
     }
 
-    return boost;
+    return model;
 }
 
 } // namespace PhantomX

@@ -1,7 +1,6 @@
 // ============================================================================
-//  Declares the planned `boost::learner` interface for training an ensemble
-//  of decision trees using our custom boosting-based algorithm (this is NOT
-//  gradient boosting). The implementation is not yet complete.
+//  Declares `boost::learner`, the trainer for an ensemble of decision trees
+//  using PhantomX's custom boosting algorithm (this is NOT gradient boosting).
 // ============================================================================
 //
 //  Planned design:
@@ -11,7 +10,7 @@
 //       growth rate, maximum population and minimum accuracy) and exposes a
 //       single `learn()` entry point.
 //
-//    2. `learn()` returns a fully trained `boost` model. Internally it
+//    2. `learn(report)` returns a fully trained `boost` model. Internally it
 //       populates that model's `ensemble_` one stage at a time, growing at
 //       most `max_population_` trees for the goal identified by `goal_id_`.
 //
@@ -26,6 +25,8 @@
 
 #include <cstdint>
 #include <string>
+
+#include <nlohmann/json.hpp>
 
 #include <boost.hpp>           // declares `boost` (goal_id_, ensemble_, ...)
 #include <dataset.hpp>         // declares `dataset`, `indexes`, `coordinates`
@@ -195,11 +196,25 @@ public:
     // Public interface
     // ------------------------------------------------------------------------
 
-    // Trains the boosting model and returns the resulting `boost` object
-    // (whose `ensemble_` vector holds one decision tree per boosting stage).
+    // Trains the boosting model and returns the resulting `boost` object.
     // The dataset, feature configuration, and goal id are taken from the
     // members initialized by the constructor.
-    boost learn();
+    //
+    // `_report` is replaced with a JSON object containing:
+    //
+    //   {
+    //     "population": <number of trees in the returned ensemble>,
+    //     "accuracy": [<ensemble accuracy after each tree>],
+    //     "decision_tree_reports": [
+    //       {"nodes": ..., "leafs": ..., "accuracy": ...}, ...
+    //     ]
+    //   }
+    //
+    // The accuracy array and decision_tree_reports array have one entry per
+    // boosting iteration and therefore normally have `population` entries.
+    // Invalid or empty training inputs return an empty boost model and a
+    // report whose population is zero and whose arrays are empty.
+    boost learn(nlohmann::json& _report);
 };
 
 } // namespace PhantomX
