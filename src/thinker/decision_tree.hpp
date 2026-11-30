@@ -125,6 +125,35 @@ struct decision_tree::thinker {
         // valid until this result is modified or destroyed.
         const std::map<label, double>& predictions() const;
 
+        // Tests whether the dataset target array `_y` is represented by one
+        // of the highest-scoring predicted labels.
+        //
+        // The name `top` means: "is this dataset target one of the top
+        // predictions?" It does not mean that only one winner is possible.
+        // If several labels have the same highest score, they are all treated
+        // as top predictions and any of them makes this function return true.
+        //
+        // IMPORTANT: `dataset::sample::y` and `label::args` use different
+        // representations of a label:
+        //
+        //   dataset sample.y[target]
+        //       is a uint16 ID (an index into `_config.y`), while
+        //
+        //   label.args[target]
+        //       is the 64-bit hash stored by that configuration group.
+        //
+        // `top()` performs the required conversion from each dataset ID to
+        // `_config.y[id].hash` before comparing the expected dataset label to
+        // the prediction map. Passing `_y` directly is therefore supported;
+        // callers must not convert it to hashes themselves.
+        //
+        // The function returns false when there are no predictions, the
+        // configuration is invalid, the configuration has more than eight
+        // argument groups, a target ID is outside `_config.y`, or the expected
+        // label is not present among the highest-scoring predictions.
+        bool top(const std::uint16_t (&_y)[8],
+                 const config& _config) const;
+
         // Removes all predicted labels and weights. The result remains valid
         // and reusable after this call.
         void clear();

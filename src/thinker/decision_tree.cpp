@@ -18,6 +18,8 @@
 
 #include "decision_tree.hpp"
 
+#include <limits>
+
 namespace PhantomX {
 
 // ----------------------------------------------------------------------------
@@ -65,6 +67,65 @@ void decision_tree::thinker::result::add_prediction(
 const std::map<decision_tree::thinker::label, double>&
 decision_tree::thinker::result::predictions() const {
     return predictions_;
+}
+
+// Checks whether a dataset target is one of the top predictions.
+//
+// The important detail here is that the dataset and the prediction result do
+// not store labels in the same format:
+//
+//   * dataset::sample::y[target] is a compact uint16 ID. The ID is the
+//     position of a group in the configuration's sorted `y` vector.
+//   * thinker::label::args[target] is the 64-bit hash stored in that group.
+//
+// Therefore, comparing `_y[target]` directly with `label::args[target]` would
+// always compare unrelated values. We first translate every dataset ID
+// through `_config.y` and only then look for the expected label in the result.
+//
+// A result can contain several top labels when there is a tie. The expected
+// label is correct if it is present in the map and its score equals the
+// greatest score in the entire map.
+bool decision_tree::thinker::result::top(
+    const std::uint16_t (&_y)[8], const config& _config) const {
+    // There cannot be a top prediction if the result has no entries. The
+    // configuration is also required because it provides the ID-to-hash map.
+    // The fixed label representation has eight slots, so more than eight
+    // configured target groups cannot be represented safely.
+    if (predictions_.empty() || !_config || _config.args.size() > 8) {
+        return false;
+    }
+
+    // Build the expected label in the same representation used as the key of
+    // `predictions_`. `label` initializes unused slots to UINT64_MAX, so only
+    // the active configuration argument slots need to be filled here.
+    label expected;
+    for (std::size_t target = 0; target < _config.args.size(); ++target) {
+        // The dataset ID is an index into the sorted configuration.y vector.
+        // Validate it before indexing to avoid reading outside the vector.
+        const std::size_t y_index = static_cast<std::size_t>(_y[target]);
+        if (y_index >= _config.y.size()) return false;
+
+        // Convert the compact dataset ID into the hash used by predicted
+        // labels. This is the central distinction between sample.y and
+        // label.args.
+        expected.args[target] = _config.y[y_index].hash;
+    }
+
+    // Find the largest score in the prediction map. We intentionally make a
+    // separate pass instead of taking only the first map entry: std::map is
+    // ordered by label, not by score.
+    double highest_score = -std::numeric_limits<double>::infinity();
+    for (const auto& [predicted, score] : predictions_) {
+        (void)predicted;
+        if (score > highest_score) highest_score = score;
+    }
+
+    // `find()` uses label::operator<, so it compares all eight canonical hash
+    // slots. If the expected label exists and has the maximum score, it is a
+    // top prediction. Equality intentionally accepts ties.
+    const auto prediction = predictions_.find(expected);
+    return prediction != predictions_.end() &&
+           prediction->second == highest_score;
 }
 
 // Removes all stored predictions while leaving the result object reusable.
