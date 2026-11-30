@@ -210,18 +210,35 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     // record is appended below, so the current vector size is its future index.
     node.index = leafs_.size();
 
-    // Calculate the total effective weight of the branch. Each sample's
-    // configured learner weight is scaled by its certainty, matching the
-    // score contribution used while building the objective matrix.
-    auto weighted_sum = [&](const indexes& samples) {
-        return std::accumulate(samples.begin(), samples.end(), 0.0,
-            [&](double sum, int i) {
-                return sum + weights_[i] * dataset_[i].certainty;
-            });
-    };
+    // Every sample in the branch contributes to the report's denominator.
+    // Accuracy reporting intentionally uses certainty only; learner weights
+    // affect split selection and purity, but do not affect these report
+    // totals.
+    const double branch_certainty = std::accumulate(
+        _branch.samples.begin(), _branch.samples.end(), 0.0,
+        [&](double sum, int sample) {
+            return sum + dataset_[sample].certainty;
+        });
+    samples_weight_ += branch_certainty;
 
-    const double branch_weight = weighted_sum(_branch.samples);
-    samples_weight_ += branch_weight;
+    // Purity uses the effective training weight: learner weight multiplied by
+    // sample certainty. This is intentionally separate from the report
+    // metric above.
+    const double branch_weight = std::accumulate(
+        _branch.samples.begin(), _branch.samples.end(), 0.0,
+        [&](double sum, int sample) {
+            return sum + weights_[sample] * dataset_[sample].certainty;
+        });
+
+    // Only samples in common_elements were classified correctly. Their
+    // Objective::element::score values are deliberately ignored here: report
+    // correctness is weighted by dataset certainty alone.
+    const double correct_weight = std::accumulate(
+        _branch.common_elements.begin(), _branch.common_elements.end(), 0.0,
+        [&](double sum, const Objective::element& element) {
+            return sum + dataset_[element.sample].certainty;
+        });
+    correct_samples_weight_ += correct_weight;
 
     // Invalid or incomplete branches receive no prediction arguments and a
     // zero leaf weight. These defaults are also safe for an unscored branch.
@@ -233,8 +250,6 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     // the number of configured argument groups) and the branch has a positive
     // objective score. Otherwise it remains an empty, zero-weight leaf.
     if (_branch.k == config_.args.size() &&  _branch.score > 0.0) {
-        correct_samples_weight_ += _branch.score;
-
         // Leaf weight is derived from branch purity:
         //
         //     purity = objective-score / effective-branch-weight
@@ -243,7 +258,7 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
         // The objective score is the total weight of the common sample records
         // selected for this branch. The branch is expected to contain samples
         // with a positive effective weight before this normalization occurs.
-        double purity = _branch.score / weighted_sum(_branch.samples);
+        double purity = _branch.score / branch_weight;
 
         // `growth_` controls how sharply purity affects the final leaf weight.
         // With positive growth and non-negative purity, the result is
@@ -560,12 +575,14 @@ decision_tree::learner::split decision_tree::learner::divide(const indexes& _sam
 
     // Right (false) branch.
     split.right.score = Objective::result::weighted_sum(r_res.common_elements);
+    split.right.common_elements = std::move(r_res.common_elements);
     split.right.args = r_res.selected_indices;
     split.right.k = r_res.k;
     split.right.true_branch = false;
 
     // Left (true) branch.
     split.left.score = Objective::result::weighted_sum(l_res.common_elements);
+    split.left.common_elements = std::move(l_res.common_elements);
     split.left.args = l_res.selected_indices;
     split.left.k = l_res.k;
     split.left.true_branch = true;

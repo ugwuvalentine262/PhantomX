@@ -58,6 +58,14 @@ struct decision_tree::learner {
         // The indexes of the samples that fall into this branch.
         indexes samples;
 
+        // The weighted-objective records classified correctly by this branch.
+        // Each record contains a dataset sample index and its objective score.
+        // The set is produced by Objective::solve() and is copied into the
+        // branch so add_leaf() can calculate classification accuracy without
+        // traversing the finished tree again. Its records are ordered by
+        // sample index, as required by Objective::set.
+        Objective::set common_elements;
+
         // A description of how the target value is derived for this branch
         // (e.g. the parameters later used to predict at the corresponding
         // leaf).
@@ -69,7 +77,9 @@ struct decision_tree::learner {
         // path after the split is applied (the new group is at the end).
         coordinates args;
 
-        // The score of this branch with respect to some objective function.
+        // The sum of the objective scores in common_elements. This is the
+        // branch's correctly classified effective sample weight as used while
+        // selecting splits.
         double score = 0.0;
 
         // parameter k used by the objective function.
@@ -203,9 +213,10 @@ struct decision_tree::learner {
     // used as the index handed to the next node that is created.
     int node_idx_ = 0;
 
-    // Effective weight of every sample assigned to leaves during this learn
-    // call, and effective weight of the samples classified correctly by those
-    // leaves. Both values are reset at the start of learn().
+    // Certainty-weighted sum of every sample assigned to leaves during this
+    // learn call, and certainty-weighted sum of the samples listed in the
+    // leaves' common_elements sets. Learner weights are intentionally excluded
+    // from both report metrics. Both values are reset at the start of learn().
     double samples_weight_ = 0.0;
     double correct_samples_weight_ = 0.0;
 
