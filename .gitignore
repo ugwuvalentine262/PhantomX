@@ -1,3 +1,6 @@
 .vscode
 build
 bin
+*.exe
+*.json
+*.o
