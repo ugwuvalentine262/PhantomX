@@ -11,9 +11,9 @@
 //      trained state (the goal id and the ensemble of decision trees) and
 //      knows how to serialize itself.
 //
-//    - Training is planned for the nested `boost::learner`, and inference is
-//      planned for the nested `boost::thinker`. Both are forward declared here;
-//      boosting training and prediction are not implemented yet.
+//    - Training is delegated to the nested `boost::learner`, and inference is
+//      delegated to the nested `boost::thinker`. Both are forward declared here
+//      and defined in their respective implementation headers.
 //
 //    - Because `learner` and `thinker` are nested types of `boost`, they
 //      have access to `boost`'s private members (`goal_id_`, `ensemble_`)
@@ -40,9 +40,9 @@ class dataset;
 // ----------------------------------------------------------------------------
 // boost
 //
-// The model container for a planned gradient-boosting algorithm. Training and
-// prediction are not implemented yet; this type currently owns model state and
-// serialization only.
+// The model container for the gradient-boosting algorithm. Training and
+// prediction are implemented by the nested learner and thinker types; this
+// type owns the model state and serialization operations.
 //
 // Concretely, a `boost` instance represents a single trained gradient-boosted
 // model for one goal: it owns the target/goal identifier and the sequence of

@@ -11,10 +11,9 @@
 //      structure (internal split nodes + leaf nodes) and knows how to
 //      serialize itself. It does not train and it does not predict.
 //
-//    - Training is delegated to the nested `decision_tree::learner`.
-//      Prediction is planned for `decision_tree::thinker`, but is not
-//      implemented yet. Both types are kept separate from this lightweight
-//      model declaration.
+//    - Training is delegated to the nested `decision_tree::learner`, and
+//      prediction is delegated to the nested `decision_tree::thinker`. Both
+//      types are kept separate from this lightweight model declaration.
 //
 //    - Because `learner` and `thinker` are nested types of `decision_tree`,
 //      they have access to the private `nodes_` / `leafs_` containers and
