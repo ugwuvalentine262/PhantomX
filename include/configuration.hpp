@@ -36,9 +36,10 @@
 //    - Hash collisions between distinct keys of the same object are
 //      REJECTED at load time rather than silently merged.
 //
-//    - "y" holds at most `max_y_groups` (65536) groups, so that every
-//      position in the sorted "y" vector fits in the 16-bit ID returned by
-//      `id()`. This is enforced at load time.
+//    - "y" holds at most `max_y_groups` (65535) groups. IDs 0..65534 are
+//      therefore available for real labels, while 0xffff (65535) remains
+//      reserved as the dataset's "no target" sentinel. This is enforced at
+//      load time.
 //
 //    - "args" holds at most `max_args` (8) inner arrays. This is enforced
 //      at load time.
@@ -151,10 +152,10 @@ struct configuration {
     // Limits
     // ------------------------------------------------------------------------
 
-    // Maximum number of keys (groups) allowed in "y". Chosen so that every
-    // position in the sorted "y" vector (0 .. 65535) fits in the
-    // `std::uint16_t` returned by `id()`.
-    static constexpr std::size_t max_y_groups = 65536;
+    // Maximum number of keys (groups) allowed in "y". The last uint16 value,
+    // 0xffff (65535), is reserved by dataset::sample::y as the "no target"
+    // sentinel, so real label IDs may only occupy positions 0 .. 65534.
+    static constexpr std::size_t max_y_groups = 65535;
 
     // Maximum number of inner arrays allowed in "args".
     static constexpr std::size_t max_args = 8;
@@ -244,7 +245,8 @@ public:
     //   - "x" and "y" are stored as `groups` sorted by key hash; the key
     //     string itself is discarded and each group's integers are sorted
     //     ascending.
-    //   - "y" has at most `max_y_groups` (65536) keys.
+    //   - "y" has at most `max_y_groups` (65535) keys, leaving ID 0xffff
+    //     reserved for dataset::sample::y's absent-target sentinel.
     //   - Hash collisions (equal 64-bit FNV-1a hashes) between keys of the
     //     same object are rejected.
     //   - "x" and "y" share no keys (they are mutually exclusive).

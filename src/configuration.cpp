@@ -14,8 +14,8 @@
 //       enforcing non-empty objects, non-empty arrays, `[0, INT_MAX]`
 //       integers, no duplicate indices within a group, and no hash collisions
 //       within a section. `"y"` is additionally limited to
-//       `config::max_y_groups` (65536) keys so that every position in the
-//       sorted `y` vector fits in the 16-bit ID returned by `id()`.
+//       `config::max_y_groups` (65535) keys so that ID 0xffff remains
+//       reserved for dataset::sample::y's absent-target sentinel.
 //    5. Enforce mutual exclusivity between `"x"` and `"y"` keys.
 //    6. Validate `"args"` into `config::args_space` (indices into sorted `y`),
 //       requiring at most `config::max_args` (8) non-empty inner arrays of
@@ -387,7 +387,7 @@ int find_group_index(const config::groups& sorted_y, const std::string& key) {
         // Comparator: "is this group's hash smaller than the target hash?"
         // lower_bound requires the element on the left, value on the right.
         [](const config::group& g, std::uint64_t h) { return g.hash < h; });
-    // The position fits in an int: `sorted_y` has at most 65536 entries.
+    // The position fits in an int: `sorted_y` has at most 65535 entries.
     return static_cast<int>(it - sorted_y.begin());
 }
 
@@ -527,8 +527,9 @@ config::args_space validate_args(
 // The ID is the group's position in the hash-sorted `y` vector. It is
 // stable for a given configuration but NOT across configurations
 // (inserting a key can renumber existing keys). Because the constructor
-// limits `y` to `max_y_groups` (65536) entries, the position always fits in
-// 16 bits and the cast below never truncates.
+// limits `y` to `max_y_groups` (65535) entries, the position always fits in
+// 16 bits without using the reserved 0xffff sentinel, and the cast below
+// never truncates.
 //
 // Returns std::nullopt if the key is not present (which includes the case of
 // an invalid, empty configuration). Never throws: hashing and searching do
@@ -550,8 +551,9 @@ std::optional<std::uint16_t> configuration::id(const std::string& _key) const no
         const std::size_t mid = lo + (hi - lo) / 2;
 
         if (y[mid].hash == _y_key) {
-            // Found: the position IS the ID. At most 65535 here, so the
-            // narrowing to 16 bits is lossless (see the limit above).
+        // Found: the position IS the ID. At most 65534 here, so the
+        // narrowing to 16 bits is lossless and cannot produce the reserved
+        // 0xffff sentinel (see the limit above).
             return static_cast<std::uint16_t>(mid);
         }
         if (y[mid].hash < _y_key) {
