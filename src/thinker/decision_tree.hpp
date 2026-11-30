@@ -47,6 +47,7 @@
 #include <map>
 #include <vector>
 
+#include <configuration.hpp>
 #include <decision_tree.hpp>
 
 namespace PhantomX {
