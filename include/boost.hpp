@@ -24,6 +24,7 @@
 #ifndef BOOST_HPP
 #define BOOST_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <istream>
 #include <ostream>
@@ -31,8 +32,10 @@
 
 namespace PhantomX {
 
-// Forward declaration
+// Forward declarations
 class decision_tree;
+class configuration;
+class dataset;
 
 // ----------------------------------------------------------------------------
 // boost
@@ -46,6 +49,34 @@ class decision_tree;
 // decision trees that, taken together, approximate the target function.
 // ----------------------------------------------------------------------------
 struct boost {
+
+    // ------------------------------------------------------------------------
+    // eval
+    // ------------------------------------------------------------------------
+    //
+    // The result of evaluating this ensemble against a dataset.
+    struct eval {
+
+        // One dataset sample that the ensemble did not classify as a top
+        // prediction, together with the score assigned to the ensemble's
+        // highest-scoring prediction for that sample.
+        struct misclassified_sample {
+            std::size_t sample;
+            float error_weight;
+        };
+
+        // Certainty-weighted accuracy of the evaluated samples. This is the
+        // sum of the certainty values of correctly classified samples divided
+        // by the sum of the certainty values of all samples. A tie at the
+        // highest score counts as correct.
+        float accuracy = 0.0f;
+
+        // Every sample that was not classified correctly. The `sample` field
+        // is an index into dataset::samples; `error_weight` is the difference
+        // between the highest predicted score and the score of the sample's
+        // actual label.
+        std::vector<misclassified_sample> misclassified;
+    };
 
     // ------------------------------------------------------------------------
     // Nested algorithm types (forward declarations)
@@ -78,6 +109,30 @@ private:
     std::uint64_t goal_id_;
 
 public:
+
+    // ------------------------------------------------------------------------
+    // Evaluation
+    // ------------------------------------------------------------------------
+
+    // Evaluates the ensemble against every sample in `_dataset` using
+    // `_config` to interpret the sample's compact target IDs.
+    //
+    // For each sample, the ensemble's prediction result is checked with
+    // `decision_tree::thinker::result::top()`. That method converts
+    // sample.y IDs through config.y into the label hashes used by predictions
+    // and accepts every label tied for the highest score.
+    //
+    // The returned accuracy is certainty-weighted: it is the sum of
+    // `dataset::sample::certainty` for correctly classified samples divided by
+    // the sum of certainty for every sample. For each incorrect sample,
+    // `error_weight` is the highest prediction score (the misclassified
+    // weight) minus the score of the actual label, or the highest score minus
+    // zero when the actual label was not predicted.
+    //
+    // Invalid or empty inputs produce a default eval result with zero
+    // accuracy and no misclassified samples.
+    eval evaluate(const dataset& _dataset,
+                  const configuration& _config) const;
 
     // ------------------------------------------------------------------------
     // Serialization
