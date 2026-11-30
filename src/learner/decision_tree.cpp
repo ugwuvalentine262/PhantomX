@@ -52,7 +52,6 @@
 #include <cmath>      // std::exp
 #include <numeric>    // std::iota
 #include <random>     // random feature selection
-#include <limits>     // std::numeric_limits
 
 #include "decision_tree.hpp"  // the learner declaration (and decision_tree)
 #include "objective.hpp"      // Objective::solve and weighted objective types
@@ -215,9 +214,14 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     // configured learner weight is scaled by its certainty, matching the
     // score contribution used while building the objective matrix.
     auto weighted_sum = [&](const indexes& samples) {
-        return std::min(std::numeric_limits<double>::min(), std::accumulate(samples.begin(), samples.end(), 0.0,
-            [&](double sum, int i) { return sum + weights_[i] * dataset_[i].certainty; }));
+        return std::accumulate(samples.begin(), samples.end(), 0.0,
+            [&](double sum, int i) {
+                return sum + weights_[i] * dataset_[i].certainty;
+            });
     };
+
+    const double branch_weight = weighted_sum(_branch.samples);
+    samples_weight_ += branch_weight;
 
     // Invalid or incomplete branches receive no prediction arguments and a
     // zero leaf weight. These defaults are also safe for an unscored branch.
@@ -229,6 +233,8 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     // the number of configured argument groups) and the branch has a positive
     // objective score. Otherwise it remains an empty, zero-weight leaf.
     if (_branch.k == config_.args.size() &&  _branch.score > 0.0) {
+        correct_samples_weight_ += _branch.score;
+
         // Leaf weight is derived from branch purity:
         //
         //     purity = objective-score / effective-branch-weight
@@ -584,16 +590,20 @@ decision_tree::learner::split decision_tree::learner::divide(const indexes& _sam
 // ownership without copying the model data. The learner may be reused after
 // the move; its working vectors are valid moved-from containers and are
 // populated by the next training call. The hyper-parameters are kept.
-decision_tree decision_tree::learner::learn(indexes _samples) {
+decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
 
-    // `samples` holds the indexes of the dataset samples to train on. The
-    // returned decision_tree holds the learned nodes and leaves (the root is
-    // node 0).
-    indexes samples(dataset_.size());
-    std::iota(samples.begin(), samples.end(), 0);
+    _report = nlohmann::json::object();
+    _report["nodes"] = 0;
+    _report["leafs"] = 0;
+    _report["accuracy"] = 0.0;
 
     // The root has no parent split, so a default (empty) split is used.
     split null_split;
+
+    // Train on every dataset sample. The local index vector is intentionally
+    // rebuilt for every call so a learner can be reused safely.
+    indexes samples(dataset_.size());
+    std::iota(samples.begin(), samples.end(), 0);
 
     // Every sample starts with a path made only of its own attributes.
     state state(dataset_);
@@ -601,10 +611,12 @@ decision_tree decision_tree::learner::learn(indexes _samples) {
     // Reset the node numbering. The working vectors were transferred to the
     // previous returned tree by std::move, so no explicit clear() is needed.
     node_idx_ = 0;
+    samples_weight_ = 0.0;
+    correct_samples_weight_ = 0.0;
 
-    // The root branch holds all the training samples. true_branch is false so
+    // The root branch holds all training samples. true_branch is false so
     // apply()/undo() leave the state untouched for the root.
-    branch branch{.samples = std::move(_samples), .true_branch = false};
+    branch branch{.samples = std::move(samples), .true_branch = false};
 
     // Build the tree. The returned node index of the root is always 0, so it
     // is discarded.
@@ -618,6 +630,12 @@ decision_tree decision_tree::learner::learn(indexes _samples) {
     decision_tree tree;
     tree.nodes_ = std::move(nodes_);
     tree.leafs_ = std::move(leafs_);
+
+    _report["nodes"] = tree.nodes_.size();
+    _report["leafs"] = tree.leafs_.size();
+    _report["accuracy"] = samples_weight_ > 0.0
+        ? correct_samples_weight_ / samples_weight_
+        : 0.0;
     return tree;
 }
 

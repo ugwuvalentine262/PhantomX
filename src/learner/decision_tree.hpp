@@ -32,8 +32,9 @@
 
 #include <decision_tree.hpp>  // declares `decision_tree` (nodes, leafs, ...)
 #include <configuration.hpp>  // declares `config` (feature grouping data)
-#include <dataset.hpp>        // declares `dataset`, `indexes`, `coordinates`
+#include <nlohmann/json.hpp>
 
+#include "dataset.hpp"
 #include "objective.hpp"
 
 namespace PhantomX {
@@ -202,6 +203,12 @@ struct decision_tree::learner {
     // used as the index handed to the next node that is created.
     int node_idx_ = 0;
 
+    // Effective weight of every sample assigned to leaves during this learn
+    // call, and effective weight of the samples classified correctly by those
+    // leaves. Both values are reset at the start of learn().
+    double samples_weight_ = 0.0;
+    double correct_samples_weight_ = 0.0;
+
     // ------------------------------------------------------------------------
     // Hyper-parameters
     //
@@ -320,11 +327,13 @@ public:
     // Public interface
     // ------------------------------------------------------------------------
 
-    // Runs the main learning algorithm for the decision-tree model.
+    // Runs the main learning algorithm for the decision-tree model and writes
+    // a report for the newly learned tree. The report is replaced with an
+    // object containing `nodes`, `leafs`, and `accuracy`.
     // The tree is built in nodes_ and leafs_, which are then moved into the
     // returned object, so the learner holds no tree afterwards. Calling
     // learn() again starts from scratch; the hyper-parameters are kept.
-    decision_tree learn(indexes _samples);
+    decision_tree learn(nlohmann::json& _report);
 
     // Constructor.
     // Initializes the learner with a dataset and a configuration/grouping of
