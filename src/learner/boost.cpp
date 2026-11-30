@@ -247,7 +247,7 @@ boost boost::learner::learn(nlohmann::json& _report)
         _report["population"] = population;
 
         // Reweight only samples returned by evaluate() as misclassified.
-        // For each such sample, replace its current weight with:
+        // For each such sample, multiply its current weight by:
         //
         //     exp(sqrt(error_weight))
         //
@@ -262,7 +262,7 @@ boost boost::learner::learn(nlohmann::json& _report)
             // small negative floating-point value.
             const float error_weight =
                 std::max(0.0f, misclassified.error_weight);
-            weights[misclassified.sample] =
+            weights[misclassified.sample] *=
                 std::exp(std::sqrt(error_weight));
         }
 

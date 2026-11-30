@@ -212,6 +212,12 @@ public:
     //
     // The accuracy array and decision_tree_reports array have one entry per
     // boosting iteration and therefore normally have `population` entries.
+    // Before the next iteration, each misclassified sample is updated
+    // multiplicatively with:
+    //
+    //     weights[sample] *= exp(sqrt(error_weight))
+    //
+    // The complete weight vector is normalized after those updates.
     // Invalid or empty training inputs return an empty boost model and a
     // report whose population is zero and whose arrays are empty.
     boost learn(nlohmann::json& _report);
