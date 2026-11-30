@@ -7,8 +7,9 @@
 //
 //  Loading pipeline overview:
 //
-//    1. Read the entire input stream into a `std::string` and check `_is.bad()`.
-//    2. Parse JSON via `nlohmann::json::parse`.
+//    1. Parse exactly one JSON document from the input stream.
+//    2. Leave any bytes after that document unread. This allows a JSON
+//       configuration to be concatenated with a serialized boost model.
 //    3. Validate the root object and presence of `"x"`, `"y"`, and `"args"`.
 //    4. Validate `"x"` and `"y"` into hash-sorted `config::group` vectors,
 //       enforcing non-empty objects, non-empty arrays, `[0, INT_MAX]`
@@ -56,7 +57,6 @@
 #include <algorithm>     // std::sort, std::adjacent_find, std::lower_bound
 #include <cstdint>       // std::uint16_t / std::uint64_t / std::int64_t
 #include <iostream>      // std::cerr (the constructor's diagnostics)
-#include <iterator>      // std::istreambuf_iterator (reading the whole stream)
 #include <limits>        // std::numeric_limits (INT_MAX, "no limit" default)
 #include <map>           // std::map (hash -> key, for collision messages)
 #include <set>           // std::set (duplicate detection inside "args")
@@ -602,29 +602,17 @@ configuration::configuration(std::istream& _is) {
     json root;
 
     try {
-        // ---- Step 1: read the whole stream into memory ----
+        // ---- Step 1: parse exactly one JSON document ----------------------
         //
-        // Iterating with `istreambuf_iterator` copies raw characters straight
-        // from the stream's buffer until end-of-stream. Unlike `operator>>` it
-        // does not skip whitespace, so the text reaches the parser untouched.
-        // The extra parentheses around the first argument avoid the "most
-        // vexing parse" (without them this would declare a function).
-        const std::string content(
-            (std::istreambuf_iterator<char>(_is)),
-            std::istreambuf_iterator<char>());
-
-        // Reject a stream that is in a bad state. Note that reading through
-        // the stream buffer directly does not update the stream's own state
-        // flags, so this mainly catches a stream that was already bad when it
-        // was handed to us.
-        if (_is.bad()) {
-            throw std::runtime_error("I/O error while reading file.");
+        // Stream extraction deliberately parses only the next JSON value and
+        // leaves following bytes unread. This is important for the thinker:
+        // its model message contains a JSON configuration immediately followed
+        // by a serialized boost model in the same istringstream. The old
+        // whole-stream read would consume the boost bytes before validation.
+        _is >> root;
+        if (_is.fail()) {
+            throw std::runtime_error("I/O error while reading JSON configuration.");
         }
-
-        // ---- Step 2: parse the text as JSON ----
-        // Throws `json::parse_error` on malformed input (including an empty
-        // string), which is handled below.
-        root = json::parse(content);
 
         // ---- Step 3: check the root object and required keys ----
         validate_root(root);
