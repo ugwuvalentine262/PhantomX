@@ -197,10 +197,11 @@ public:
     // `_report` is replaced with a JSON object containing:
     //
     //   {
+    //     "trainset_size": <number of samples in the training dataset>,
     //     "population": <number of trees in the returned ensemble>,
     //     "accuracy": [<ensemble accuracy after each tree>],
     //     "decision_tree_reports": [
-    //       {"nodes": ..., "leafs": ..., "accuracy": ...}, ...
+    //       {"nodes": ..., "leafs": ..., "accuracy": ..., ...}, ...
     //     ]
     //   }
     //
@@ -213,7 +214,8 @@ public:
     //
     // The complete weight vector is normalized after those updates.
     // Invalid or empty training inputs return an empty boost model and a
-    // report whose population is zero and whose arrays are empty.
+    // report whose trainset_size reflects dataset_.size(), whose population
+    // is zero, and whose arrays are empty.
     boost learn(nlohmann::json& _report);
 };
 

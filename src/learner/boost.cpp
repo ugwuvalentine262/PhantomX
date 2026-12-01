@@ -189,12 +189,14 @@ float boost::learner::get_min_accuracy() const
 // The caller-provided JSON report is rebuilt for this training run. Each
 // decision tree is trained using the current sample-weight distribution. Once
 // that tree has been added, the complete ensemble is evaluated. Misclassified
-// samples then receive new weights before the next tree is trained.
+// samples then receive new weights before the next tree is trained. The report
+// also records the size of the dataset used as the training set.
 boost boost::learner::learn(nlohmann::json& _report)
 {
     // Always return a predictable report shape, including when validation
     // below rejects the dataset or configuration.
     _report = nlohmann::json::object();
+    _report["trainset_size"] = dataset_.size();
     _report["population"] = 0;
     _report["accuracy"] = nlohmann::json::array();
     _report["decision_tree_reports"] = nlohmann::json::array();
