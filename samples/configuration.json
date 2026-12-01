@@ -1,0 +1,15 @@
+{
+  "goal_id": 0,
+  "x": {
+    "feature_red": [0],
+    "feature_blue": [1],
+    "feature_green": [2]
+  },
+  "y": {
+    "class_zero": [10],
+    "class_one": [11]
+  },
+  "args": [
+    ["class_zero", "class_one"]
+  ]
+}

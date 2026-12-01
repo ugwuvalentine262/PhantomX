@@ -1,0 +1,25 @@
+{
+  "mode": "online",
+  "nats": {
+    "address": "127.0.0.1",
+    "port": 4222
+  },
+  "subjects": {
+    "dataset_host": "phantomx.dataset",
+    "model_host": "phantomx.model",
+    "shutdown": "phantomx.shutdown"
+  },
+  "retry": {
+    "delay_ms": 1000,
+    "attempts": 5
+  },
+  "hyperparameters": {
+    "max_features": "default",
+    "min_samples_leaf": "default",
+    "min_samples_split": "default",
+    "growth_rate": "default",
+    "max_population": 20,
+    "min_accuracy": 0.95
+  },
+  "log": null
+}

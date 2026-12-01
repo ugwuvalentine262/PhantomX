@@ -1,0 +1,17 @@
+{
+  "mode": "offline",
+  "config": "samples/configuration.json",
+  "trainset": "samples/dataset.json",
+  "testset": "samples/dataset.json",
+  "model": "samples/model.bin",
+  "hyperparameters": {
+    "max_features": "default",
+    "min_samples_leaf": "default",
+    "min_samples_split": "default",
+    "growth_rate": "default",
+    "max_population": "default",
+    "min_accuracy": "default"
+  },
+  "log": null,
+  "report": "samples/learner-report.json"
+}

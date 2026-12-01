@@ -3,4 +3,6 @@ build
 bin
 *.exe
 *.json
+!samples/
+!samples/*.json
 *.o

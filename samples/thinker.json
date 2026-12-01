@@ -1,0 +1,14 @@
+{
+  "nats": {
+    "address": "127.0.0.1",
+    "port": 4222
+  },
+  "subjects": {
+    "input": "phantomx.input",
+    "model": "phantomx.model",
+    "output": "phantomx.predictions",
+    "shutdown": "phantomx.shutdown"
+  },
+  "model": null,
+  "log": null
+}
