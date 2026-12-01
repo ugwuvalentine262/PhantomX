@@ -127,12 +127,17 @@ int decision_tree::learner::recursive_greedy_splitting(state& _state,
         }
     }
 
-    // Did we find a good split? A split is only accepted if the combined score
-    // of its two branches is strictly greater than the score of the branch
-    // being split. The root branch has score 0, so only a split with a positive
-    // score is accepted at the root.
-    if (_branch.k < config_.args.size() ||
-        best_split.score > _branch.score) {
+    // Accept a split when it improves the branch score. While the branch still
+    // has fewer target arguments than the configuration requires, a positive
+    // score is also enough to justify continuing the split. The positive-score
+    // guard is important here: when no valid split was found, best_split is the
+    // default zero-score value and must become a leaf instead of being recursed
+    // into with empty child branches.
+    const bool split_improves_score = best_split.score > _branch.score;
+    const bool split_adds_target_argument =
+        _branch.k < config_.args.size() && best_split.score > 0.0;
+
+    if (split_improves_score || split_adds_target_argument) {
         // The evaluation order of the two recursive calls is unspecified in
         // C++. This does not matter: each call returns its own node index, so
         // the tree is correct whichever branch is built first.
