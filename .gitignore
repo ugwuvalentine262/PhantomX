@@ -6,3 +6,4 @@ bin
 !samples/
 !samples/*.json
 *.o
+*.bin
