@@ -1,45 +1,172 @@
 // ============================================================================
-//  PhantomX-learner CLI
+//  PhantomX-learner
 // ============================================================================
 //
-//  This executable deliberately has no runtime defaults. It requires one JSON
-//  runtime configuration and supports two modes: offline files and online NATS.
-//  Learner hyperparameters must all be present and may be numeric or "default".
+//  WHAT THIS PROGRAM IS
+//  --------------------
+//  A command-line "trainer" for the PhantomX boosting algorithm. It takes
+//  datasets, trains a model on them, and hands the model back, either through
+//  files (offline mode) or through a message system called NATS (online mode).
+//  It is the training-side twin of the PhantomX-thinker program, which is the
+//  one that later loads these models and uses them to make predictions.
 //
-//  Offline model files contain only a serialized boost. Online messages use
-//  [configuration JSON][dataset JSON] on input and
-//  [configuration JSON][serialized boost] on output.
+//  The program has NO built-in defaults for where things live. It must be
+//  started with exactly one argument, the path of a JSON "runtime
+//  configuration" file:
 //
-//  The runtime hyperparameter object contains all six keys:
+//      PhantomX-learner runtime-config.json
+//
+//  The runtime configuration has a field called "mode" that must be either
+//  "offline" or "online". Everything else in that file depends on the mode.
+//
+//  (NATS is a lightweight messaging system: programs publish messages to named
+//  "subjects" and other programs subscribe to those subjects. Think of a
+//  subject as a mailbox name. This program never talks to other programs
+//  directly; it only reads from and writes to subjects.)
+//
+//  TWO DIFFERENT JSON FILES (do not mix them up!)
+//  ----------------------------------------------
+//  1. The RUNTIME configuration: tells THIS PROGRAM what to do (mode, file
+//     names, NATS address, hyperparameters, ...). Its templates are below.
+//  2. The DATA configuration: describes the DATA (which columns are features,
+//     which are labels, ...). It is read by the PhantomX `config` class, not by
+//     the code in this file. It must contain x, y, args and goal_id. This
+//     program never invents a goal number: goal_id always comes from the data
+//     configuration and travels with the model when one is published online.
+//
+//  HYPERPARAMETERS
+//  ---------------
+//  "Hyperparameters" are the tuning knobs of the learning algorithm. The
+//  runtime JSON must contain an object called "hyperparameters" holding ALL
+//  six keys below. Each value is either a number or the string "default":
 //
 //      "hyperparameters": {
-//          "max_features": number | "default",
-//          "min_samples_leaf": number | "default",
-//          "min_samples_split": number | "default",
-//          "growth_rate": number | "default",
-//          "max_population": number | "default",
-//          "min_accuracy": number | "default"
+//          "max_features":      number | "default",   (whole number)
+//          "min_samples_leaf":  number | "default",   (whole number)
+//          "min_samples_split": number | "default",   (whole number)
+//          "growth_rate":       number | "default",
+//          "max_population":    number | "default",   (whole number)
+//          "min_accuracy":      number | "default"
 //      }
 //
-//  Offline mode requires `config` and `model`. `trainset` and `testset` are
-//  optional, but at least one must be present. Without a testset, the report
-//  fields `tests_accuracy`, `tests_size`, and `tests_misclassified` are null.
-//  Online mode requires `nats`, `subjects`, and `retry`; `retry` contains
-//  positive `attempts` and non-negative `delay_ms`. Only one dataset can be
-//  active, and callbacks drop datasets received while one is active or queued.
+//  "default" means "do not touch this knob": the learner keeps the default that
+//  is built into it. Numbers are checked when the program starts: whole-number
+//  knobs must really be whole numbers that fit in an `int`, and the others must
+//  be finite numbers that fit in a `float`. The learner's own setters then
+//  check that the VALUE makes sense (for example max_population must be > 0);
+//  that check can only happen once a learner exists, i.e. when training starts.
 //
-//  The data configuration file used by either mode is a different JSON
-//  document. It must contain x, y, args, and goal_id. The learner does not
-//  invent a goal number: goal_id is read from that data configuration and is
-//  carried with the configuration when an online model is published.
+//  OFFLINE MODE (files in, files out)
+//  ----------------------------------
+//  Required: "config" (data configuration file) and "model" (model file).
+//  Optional: "trainset" and "testset" (dataset files), "log" and "report".
+//  At least one of trainset and testset must be given; both may be given.
 //
-//  --------------------------------------------------------------------------
+//    * trainset given  -> train a model, then WRITE it to the "model" file.
+//    * testset given   -> test the model on it (the model that was just
+//                         trained, or, when there is no trainset, the model
+//                         LOADED from the "model" file).
+//
+//  Afterwards one JSON "report" is produced. Besides whatever the learner put
+//  into it, the report receives three test fields: tests_accuracy,
+//  tests_size and tests_misclassified. They are JSON null when there was no
+//  testset, which is how "not tested" is told apart from "tested, got zero".
+//  The report is printed to std::cout, unless the runtime JSON has a "report"
+//  field holding a file name, in which case it is written to that file.
+//
+//  An offline model file contains ONLY the serialized boost model (the data
+//  configuration lives in its own file).
+//
+//  ONLINE MODE (a service that listens on NATS)
+//  --------------------------------------------
+//  Required: "nats" (address and port), "subjects" (dataset_host,
+//  model_host, shutdown) and "retry" (attempts and delay_ms). Optional: "log".
+//
+//    * dataset_host: the subject we LISTEN on. A message there holds
+//          [data configuration JSON][dataset JSON]
+//      glued together in one payload. The first JSON document initializes the
+//      config, the second one is the dataset.
+//    * model_host: the subject we PUBLISH on. After training we send
+//          [data configuration JSON][serialized boost model]
+//      which is exactly the layout the PhantomX-thinker expects.
+//    * shutdown: a message with ANY payload (even an empty one) stops the
+//      program with exit status 0. It is the only way to get status 0.
+//
+//  Connecting: if the NATS server cannot be reached, we wait retry.delay_ms
+//  milliseconds and try again, up to retry.attempts attempts IN TOTAL (the
+//  first try counts as attempt 1). If every attempt fails the program gives up
+//  with exit status 1. A delay longer than one hour is capped at one hour, and
+//  a warning saying so is logged.
+//
+//  One dataset at a time: the program can only train while it is sitting idle.
+//  A dataset that arrives while another one is being processed (or is already
+//  waiting its turn) is simply DISCARDED; the unfinished work carries on.
+//
+//  HOW SHUTDOWN WORKS IN ONLINE MODE
+//  ---------------------------------
+//  The call to boost::learner::learn() is the slow part and cannot be stopped
+//  from outside: once it has started, it always runs to completion. Everywhere
+//  else the program looks for a shutdown message and stops at once:
+//
+//    * right after a dataset has been decoded, before training starts;
+//    * right after learn() returns (the freshly trained model is thrown away,
+//      NOT published);
+//    * after the model has been serialized, right before it is published.
+//
+//  So after a shutdown message the program exits as soon as it is no longer
+//  inside learn(). A lost NATS connection is checked at the same places.
+//
+//  WHAT HAPPENS WHEN A MODEL IS TOO BIG FOR NATS
+//  ---------------------------------------------
+//  A NATS server refuses messages larger than its "max_payload" setting
+//  (1 MB unless the server was configured otherwise). If a trained model does
+//  not fit, we log an error that names both sizes, DROP that model and keep
+//  listening for the next dataset. (The same limit also applies to the
+//  datasets other programs send us.) A real connection failure while
+//  publishing is different: it is fatal and ends the program with status 1.
+//
+//  WHAT HAPPENS WHEN SOMETHING THROWS
+//  ----------------------------------
+//  C++ libraries report some problems by "throwing exceptions". A throw that
+//  nobody catches kills the program instantly. Here every exception is caught:
+//  in online mode a throw while handling ONE dataset is logged and that
+//  dataset is dropped, while the service keeps running. In offline mode a
+//  throw is logged and the program exits with status 1.
+//
+//  LOGGING
+//  -------
+//  Errors go to std::cerr, informational messages to std::clog. If the runtime
+//  JSON has a "log" field holding a file name, everything that would go to the
+//  error stream is appended to that file instead of the console. Output sent
+//  before the log file is opened (runtime JSON problems) still goes to the
+//  console, because the file name is only known after the JSON was read.
+//
+//  EXIT STATUSES
+//  -------------
+//      0   offline: the run finished and the report was written.
+//          online:  a message arrived on subjects.shutdown.
+//      1   anything else: bad runtime JSON, unreadable or invalid files, a
+//          failed training run (offline), no NATS connection after all
+//          attempts, a lost NATS connection, a failed publish (other than
+//          "too big"), or an unexpected exception.
+//      2   wrong command-line usage (not exactly one argument).
+//
+//  THREADS AND SHARED STATE (for readers new to this)
+//  --------------------------------------------------
+//  In online mode the NATS library calls our "callback" functions on ITS OWN
+//  background threads whenever a message arrives. (A callback is a function
+//  we hand to a library so that the library can call us back later.) The main
+//  thread does the real work (decoding, training, publishing). The two sides
+//  never touch each other's data directly. Instead they meet in one object,
+//  `online_state`, whose data is protected by a mutex (a lock that lets only
+//  one thread in at a time). The callbacks drop things into it, and the main
+//  thread sleeps on a condition variable (a "wake me when something happens"
+//  bell) until a callback rings it. Nothing busy-waits or polls.
+//
 //  JSON TEMPLATES
-//  --------------------------------------------------------------------------
-//
-//  These are templates only. They are intentionally kept in this comment so
-//  this one source file documents the complete command-line contract without
-//  creating extra configuration files in the repository.
+//  --------------
+//  These are templates only. They live in this comment so that this one file
+//  documents the complete command-line contract.
 //
 //  OFFLINE RUNTIME CONFIGURATION:
 //
@@ -83,7 +210,8 @@
 //    "log": null
 //  }
 //
-//  DATA CONFIGURATION USED BY OFFLINE FILES AND ONLINE DATASET MESSAGES:
+//  DATA CONFIGURATION (offline "config" file, and the first half of every
+//  online dataset message):
 //
 //  {
 //    "goal_id": 0,
@@ -92,99 +220,172 @@
 //    "args": [["label_group"]]
 //  }
 //
-//  A JSON null may be used instead of the optional runtime fields `trainset`,
-//  `testset`, `log`, or `report`. Offline mode still requires at least one of
-//  trainset and testset. In the data configuration, goal_id is required.
+//  A JSON null may be written instead of the optional runtime fields
+//  "trainset", "testset", "log" or "report"; null means "feature off", exactly
+//  like leaving the field out.
 //
 // ============================================================================
 
-#include <nats/nats.h> // C client API used by online mode.
+// ---- Headers: each #include pastes in the declarations we rely on ----------
 
-#include <chrono>              // Sleeping between NATS connection attempts.
-#include <condition_variable>  // Waking the main thread when a callback posts work.
-#include <cstdint>             // Fixed-width integers used by the JSON protocol.
-#include <cstdio>              // fopen/freopen for stderr redirection.
-#include <fstream>              // Reading and writing files.
-#include <iostream>             // cerr, clog, and cout.
-#include <memory>               // unique_ptr for lifetime-safe model ownership.
-#include <mutex>                // Protecting state shared with NATS callbacks.
-#include <optional>             // Representing optional JSON fields and messages.
-#include <sstream>              // Treating a message or model as an in-memory stream.
-#include <string>               // Text paths, errors, and NATS payloads.
-#include <thread>               // Sleeping during connection retries.
-#include <utility>              // pair and move.
+#include <nats/nats.h>  // the NATS C client library (natsConnection, natsMsg, ...)
 
-#include <nlohmann/json.hpp> // Header-only JSON parser used for both schemas.
+#include <algorithm>           // std::min (capping the pause between connection attempts)
+#include <chrono>              // std::chrono::milliseconds (pause between connection attempts)
+#include <cmath>               // std::isfinite, std::fabs (checking decimal numbers)
+#include <condition_variable>  // std::condition_variable (the "bell")
+#include <cstddef>             // std::size_t
+#include <cstdint>             // fixed-size integers such as std::uint64_t
+#include <cstdio>              // std::fopen, std::freopen, stderr (C file API)
+#include <exception>           // std::exception (the base of most thrown errors)
+#include <fstream>             // std::ifstream / std::ofstream (files)
+#include <iostream>            // std::cerr, std::clog and std::cout
+#include <limits>              // std::numeric_limits (largest/smallest int and float)
+#include <memory>              // std::unique_ptr, std::make_unique
+#include <mutex>               // std::mutex, std::lock_guard, std::unique_lock
+#include <optional>            // std::optional ("a value that may be absent")
+#include <sstream>             // std::istringstream/ostringstream (in-memory streams)
+#include <string>              // std::string
+#include <thread>              // std::this_thread::sleep_for (waiting between retries)
+#include <utility>             // std::move, std::pair
 
-#include <boost.hpp>         // The trained model and its binary read/write API.
-#include <configuration.hpp> // The feature/label mapping and goal_id.
-#include <dataset.hpp>       // The validated training and testing samples.
+#include <nlohmann/json.hpp>   // JSON parsing library
 
-#include "boost.hpp"         // The learner declaration; quotes select src/learner.
+#include <boost.hpp>           // the boosting MODEL: the trained model and its binary read/write API
+                               // (<angle brackets> = searched for on the compiler's include paths)
+#include <configuration.hpp>   // PhantomX::config (feature/label mapping and goal_id)
+#include <dataset.hpp>         // PhantomX::dataset (the validated samples)
 
+#include "boost.hpp"           // a DIFFERENT file with the same name: the boosting LEARNING ALGORITHM
+                               // (the training side). "Quotes" make the compiler look next to this
+                               // source file first, which is how it finds this one and not the model header.
+
+// Everything below lives in an anonymous namespace. That keeps these helpers
+// private to this file: no other source file can see or collide with them.
 namespace {
 
-using json = nlohmann::json; // Short name used throughout this file.
-using PhantomX::boost;        // The model type, not boost::learner.
-using PhantomX::config;       // Alias for PhantomX::configuration.
-using PhantomX::dataset;      // The validated sample collection.
+using json = nlohmann::json;      // shorter name for the JSON type
+using PhantomX::boost;            // lets us write `boost` for PhantomX::boost (the boosting MODEL)
+using PhantomX::config;           // lets us write `config` for PhantomX::config
+using PhantomX::dataset;          // lets us write `dataset` for PhantomX::dataset
 
-// A strongly typed choice prevents accidental use of arbitrary mode strings
-// after the runtime JSON has been validated.
-enum class mode { offline, online };
+// ----------------------------------------------------------------------------
+//  Runtime configuration (the JSON file given on the command line)
+// ----------------------------------------------------------------------------
 
-// JSON values are retained until a learner exists, so the literal "default"
-// can be distinguished from a numeric override.
+// `enum class` is a type whose value is exactly one of the listed names. Using
+// it means that, after the JSON has been validated, the rest of the program
+// can never hold some random mode string.
+enum class mode {
+    offline,
+    online
+};
+
+// The six tuning knobs. std::optional<T> holds either a T or "nothing".
+// An EMPTY optional means the JSON said "default": the learner keeps its own
+// built-in value. A FULL optional means "call the matching setter with this".
 struct hyperparameters {
-    // Each member is either the JSON string "default" or a numeric JSON
-    // value. Keeping the original JSON value lets application code decide
-    // whether it should call a learner setter.
-    json max_features, min_samples_leaf, min_samples_split;
-    json growth_rate, max_population, min_accuracy;
+    std::optional<int> max_features;
+    std::optional<int> min_samples_leaf;
+    std::optional<int> min_samples_split;
+    std::optional<float> growth_rate;
+    std::optional<int> max_population;
+    std::optional<float> min_accuracy;
 };
 
+// Plain bundle of the validated values read from the runtime JSON file. After
+// parsing, the rest of the program uses this structure instead of looking at
+// raw JSON again.
 struct runtime_config {
-    // This structure is the validated, typed representation of the runtime
-    // JSON. After parsing, the rest of the program does not inspect JSON
-    // fields directly; it uses these members instead.
+    // Which mode was asked for.
     mode selected_mode{};
+
+    // The tuning knobs (used by both modes).
     hyperparameters parameters;
-    std::string configuration_file;
-    std::optional<std::string> trainset_file, testset_file, report_file;
-    std::string model_file;
-    std::string nats_url, dataset_subject, model_subject, shutdown_subject;
-    std::uint64_t retry_delay_ms = 0, retry_attempts = 0;
-    std::optional<std::string> log_file;
+
+    // Offline-only settings.
+    std::string configuration_file;                 // data configuration file
+    std::string model_file;                         // where the model is saved or loaded
+    std::optional<std::string> trainset_file;       // empty = no training
+    std::optional<std::string> testset_file;        // empty = no testing
+    std::optional<std::string> report_file;         // empty = report goes to std::cout
+
+    // Online-only settings.
+    std::string nats_url;           // "nats://address:port"
+    std::string dataset_subject;    // where datasets arrive
+    std::string model_subject;      // where trained models are published
+    std::string shutdown_subject;   // where the stop signal arrives
+    std::uint64_t retry_delay_ms = 0;   // pause between connection attempts
+    std::uint64_t retry_attempts = 0;   // total number of connection attempts
+
+    // Used by both modes.
+    std::optional<std::string> log_file;    // stderr redirect path, if any
 };
 
+// Reads a REQUIRED non-empty string member of a JSON object.
+//
+// On success the text is stored in `result` and true is returned. On failure
+// false is returned and `error` explains the mistake.
+//
+// `const json&` is a "reference to a JSON value that we promise not to change":
+// no copy is made, and the function cannot modify the caller's JSON.
 bool read_required_string(const json& object, const char* name,
                           std::string& result, std::string& error) {
-    // Look up a required member in `object`.
-    // `name` is the JSON key and `result` receives the validated string.
-    // Paths and NATS subjects are required to be non-empty strings. Keeping
-    // this check in one helper makes offline and online validation consistent.
-    if (!object.contains(name) || !object.at(name).is_string() ||
-        object.at(name).get<std::string>().empty()) {
-        error = std::string("required string '") + name + "' is missing or empty";
+    // The key must exist at all.
+    if (!object.contains(name)) {
+        error = std::string("required string '") + name + "' is missing";
         return false;
     }
-    result = object.at(name).get<std::string>();
+
+    // Look at the value itself.
+    const json& value = object.at(name);
+
+    // It must be a JSON string (not a number, object, null, ...).
+    if (!value.is_string()) {
+        error = std::string("'") + name + "' must be a string";
+        return false;
+    }
+
+    // Copy the text out, and refuse an empty one: an empty path or subject
+    // name can never be valid.
+    result = value.get<std::string>();
+    if (result.empty()) {
+        error = std::string("'") + name + "' must not be empty";
+        return false;
+    }
     return true;
 }
 
+// Reads an OPTIONAL string member of a JSON object.
+//
+//   * Member absent or null  -> `result` stays empty and true is returned
+//                               (the feature is switched off).
+//   * Member is a string     -> `result` receives it and true is returned.
+//   * Member is anything else, or an empty string -> false is returned and
+//     `error` explains the mistake. That is a typo in the file, not a request
+//     to switch the feature off.
 bool read_optional_string(const json& object, const char* name,
                           std::optional<std::string>& result,
                           std::string& error) {
-    // Optional fields have three accepted states: absent, explicit null, or a
-    // non-empty string. All other JSON types are rejected as typos.
-    // An omitted field and an explicit JSON null both disable the optional
-    // feature. Any other type is a configuration error, not "feature off".
-    if (!object.contains(name) || object.at(name).is_null()) return true;
-    if (!object.at(name).is_string()) {
+    // Absent: nothing to do.
+    if (!object.contains(name)) {
+        return true;
+    }
+
+    // Explicit null means "feature off", same as leaving the key out.
+    const json& value = object.at(name);
+    if (value.is_null()) {
+        return true;
+    }
+
+    // Anything that is neither null nor a string is a configuration mistake.
+    if (!value.is_string()) {
         error = std::string("'") + name + "' must be a string or null";
         return false;
     }
-    result = object.at(name).get<std::string>();
+
+    // Good type. An empty string is still not a usable path.
+    result = value.get<std::string>();
     if (result->empty()) {
         error = std::string("'") + name + "' must not be empty";
         return false;
@@ -192,107 +393,239 @@ bool read_optional_string(const json& object, const char* name,
     return true;
 }
 
+// Reads a required whole number that must not be negative.
+//
+// JSON integers come in two flavours inside the library (signed and unsigned),
+// so both are handled explicitly. That way a negative number such as -1 can
+// never wrap around into a gigantic unsigned number like 18446744073709551615.
+// `must_be_positive` additionally rejects zero (used for the port and for the
+// number of connection attempts).
 bool read_uint64(const json& object, const char* name, std::uint64_t& result,
-                 std::string& error, bool positive = false) {
-    // Read an integer without allowing signed negatives to wrap into huge
-    // unsigned values. `positive` adds the separate non-zero requirement used
-    // by retry.attempts and the NATS port.
-    // JSON has signed and unsigned integer representations. Handle both
-    // explicitly so negative retry counts and ports cannot wrap around.
+                 std::string& error, bool must_be_positive = false) {
+    // The key must exist and hold a whole number.
     if (!object.contains(name) || !object.at(name).is_number_integer()) {
         error = std::string("'") + name + "' must be an integer";
         return false;
     }
     const json& value = object.at(name);
-    if (value.is_number_unsigned()) result = value.get<std::uint64_t>();
-    else {
-        const auto signed_value = value.get<std::int64_t>();
+
+    if (value.is_number_unsigned()) {
+        // Already non-negative: take it as it is.
+        result = value.get<std::uint64_t>();
+    } else {
+        // Stored as a signed number: reject negatives before converting.
+        const std::int64_t signed_value = value.get<std::int64_t>();
         if (signed_value < 0) {
             error = std::string("'") + name + "' must not be negative";
             return false;
         }
         result = static_cast<std::uint64_t>(signed_value);
     }
-    if (positive && result == 0) {
+
+    if (must_be_positive && result == 0) {
         error = std::string("'") + name + "' must be greater than zero";
         return false;
     }
     return true;
 }
 
+// Reads one WHOLE-NUMBER hyperparameter from the "hyperparameters" object.
+//
+//   * the string "default"  -> `result` is left empty (use the learner's own).
+//   * a whole number        -> `result` receives it, but only if it fits in an
+//                              `int`; otherwise it would silently wrap around
+//                              into a completely different number.
+//   * anything else         -> false and an explanation in `error`.
+bool read_integer_hyperparameter(const json& values, const char* name,
+                                 std::optional<int>& result, std::string& error) {
+    // Every one of the six keys must be present.
+    if (!values.contains(name)) {
+        error = std::string("hyperparameter '") + name + "' is missing";
+        return false;
+    }
+    const json& value = values.at(name);
+
+    // A string is only allowed when it is exactly "default".
+    if (value.is_string()) {
+        if (value.get<std::string>() == "default") {
+            result.reset();   // make sure the optional is empty
+            return true;
+        }
+        error = std::string("hyperparameter '") + name +
+                "' must be a whole number or the string 'default'";
+        return false;
+    }
+
+    // Otherwise it must be a whole number. 3.0 is rejected on purpose: a
+    // decimal point means the author wrote a decimal number.
+    if (!value.is_number_integer()) {
+        error = std::string("hyperparameter '") + name +
+                "' must be a whole number or the string 'default'";
+        return false;
+    }
+
+    // The largest and smallest values an `int` can hold on this machine, as
+    // 64-bit numbers so they can be compared with anything the JSON holds.
+    const std::int64_t lowest = std::numeric_limits<int>::lowest();
+    const std::int64_t highest = std::numeric_limits<int>::max();
+
+    if (value.is_number_unsigned()) {
+        // Non-negative numbers can be bigger than any signed type, so they are
+        // compared as unsigned numbers.
+        const std::uint64_t unsigned_value = value.get<std::uint64_t>();
+        if (unsigned_value > static_cast<std::uint64_t>(highest)) {
+            error = std::string("hyperparameter '") + name + "' is too large for an int";
+            return false;
+        }
+        result = static_cast<int>(unsigned_value);
+        return true;
+    }
+
+    // Negative (or signed) numbers: compare against both ends of the range.
+    const std::int64_t signed_value = value.get<std::int64_t>();
+    if (signed_value < lowest || signed_value > highest) {
+        error = std::string("hyperparameter '") + name + "' is outside the range of an int";
+        return false;
+    }
+    result = static_cast<int>(signed_value);
+    return true;
+}
+
+// Reads one DECIMAL hyperparameter. Same idea as above, but the number must be
+// a finite value that fits in a `float` (the type the learner's setters take).
+bool read_real_hyperparameter(const json& values, const char* name,
+                              std::optional<float>& result, std::string& error) {
+    if (!values.contains(name)) {
+        error = std::string("hyperparameter '") + name + "' is missing";
+        return false;
+    }
+    const json& value = values.at(name);
+
+    if (value.is_string()) {
+        if (value.get<std::string>() == "default") {
+            result.reset();
+            return true;
+        }
+        error = std::string("hyperparameter '") + name +
+                "' must be a number or the string 'default'";
+        return false;
+    }
+
+    if (!value.is_number()) {
+        error = std::string("hyperparameter '") + name +
+                "' must be a number or the string 'default'";
+        return false;
+    }
+
+    // Read it as a double (more precise than float) and check the size by
+    // hand, because converting a too-big double to float does not complain:
+    // it quietly produces "infinity".
+    const double wide = value.get<double>();
+    const double float_limit = static_cast<double>(std::numeric_limits<float>::max());
+    if (!std::isfinite(wide) || std::fabs(wide) > float_limit) {
+        error = std::string("hyperparameter '") + name + "' is outside the range of a float";
+        return false;
+    }
+    result = static_cast<float>(wide);
+    return true;
+}
+
+// Reads and validates the executable's required runtime JSON file. It does not
+// touch datasets, models or the network; keeping validation separate from
+// those side effects makes startup errors easy to understand.
+//
+// Returns true on success. On failure it returns false and puts a
+// human-readable explanation into `error`.
 bool read_runtime_config(const std::string& path, runtime_config& result,
                          std::string& error) {
-    // This is the single entry point for runtime JSON validation. It performs
-    // no training and no networking; callers can safely invoke it first and
-    // only start side effects after it returns true.
-    // Parse the entire runtime document before opening files or connecting to
-    // NATS. This keeps configuration errors deterministic and side-effect free.
+    // Open the file for reading. `!file` is true when opening failed (missing
+    // file, no permission, ...).
     std::ifstream file(path);
-    if (!file) { error = "cannot open runtime configuration file: " + path; return false; }
-    try {
-        const json root = json::parse(file);
-        if (!root.is_object() || !root.contains("mode") ||
-            !root.at("mode").is_string()) {
-            error = "runtime configuration requires string field 'mode'"; return false;
-        }
-        const std::string mode_name = root.at("mode").get<std::string>();
-        if (mode_name == "offline") result.selected_mode = mode::offline;
-        else if (mode_name == "online") result.selected_mode = mode::online;
-        else { error = "'mode' must be either 'offline' or 'online'"; return false; }
+    if (!file) {
+        error = "cannot open runtime configuration file: " + path;
+        return false;
+    }
 
+    // Parsing throws an exception on malformed JSON, so the whole body is
+    // wrapped in try/catch. The catch block at the bottom turns any exception
+    // into a normal "return false".
+    try {
+        // Parse the whole file into a JSON tree.
+        const json root = json::parse(file);
+
+        // The top level must be an object with a string member "mode".
+        if (!root.is_object() || !root.contains("mode") || !root.at("mode").is_string()) {
+            error = "runtime configuration requires string field 'mode'";
+            return false;
+        }
+
+        // Turn the mode text into our enum, refusing anything unknown.
+        const std::string mode_name = root.at("mode").get<std::string>();
+        if (mode_name == "offline") {
+            result.selected_mode = mode::offline;
+        } else if (mode_name == "online") {
+            result.selected_mode = mode::online;
+        } else {
+            error = "'mode' must be either 'offline' or 'online'";
+            return false;
+        }
+
+        // The hyperparameters object is required in BOTH modes.
         if (!root.contains("hyperparameters") || !root.at("hyperparameters").is_object()) {
-            error = "'hyperparameters' must be an object"; return false;
+            error = "'hyperparameters' must be an object";
+            return false;
         }
         const json& values = root.at("hyperparameters");
-        const char* names[] = {"max_features", "min_samples_leaf", "min_samples_split",
-                               "growth_rate", "max_population", "min_accuracy"};
-        for (const char* name : names) {
-            if (!values.contains(name)) {
-                error = std::string("hyperparameter '") + name + "' is missing";
-                return false;
-            }
-            const json& value = values.at(name);
-            if (!((value.is_string() && value.get<std::string>() == "default") ||
-                  value.is_number())) {
-                error = std::string("hyperparameter '") + name +
-                        "' must be a number or the string 'default'"; return false;
-            }
+        hyperparameters& parameters = result.parameters;
+        if (!read_integer_hyperparameter(values, "max_features", parameters.max_features, error) ||
+            !read_integer_hyperparameter(values, "min_samples_leaf", parameters.min_samples_leaf, error) ||
+            !read_integer_hyperparameter(values, "min_samples_split", parameters.min_samples_split, error) ||
+            !read_real_hyperparameter(values, "growth_rate", parameters.growth_rate, error) ||
+            !read_integer_hyperparameter(values, "max_population", parameters.max_population, error) ||
+            !read_real_hyperparameter(values, "min_accuracy", parameters.min_accuracy, error)) {
+            return false;
         }
-        result.parameters.max_features = values["max_features"];
-        result.parameters.min_samples_leaf = values["min_samples_leaf"];
-        result.parameters.min_samples_split = values["min_samples_split"];
-        result.parameters.growth_rate = values["growth_rate"];
-        result.parameters.max_population = values["max_population"];
-        result.parameters.min_accuracy = values["min_accuracy"];
-        if (!read_optional_string(root, "log", result.log_file, error)) return false;
 
+        // The optional log file is allowed in both modes.
+        if (!read_optional_string(root, "log", result.log_file, error)) {
+            return false;
+        }
+
+        // ---------------------------- offline ----------------------------
         if (result.selected_mode == mode::offline) {
-            // Offline always has a configuration path and a model path. A
-            // trainset is optional because this executable can be used only to
-            // evaluate an existing model, but at least trainset or testset is
-            // required so the invocation has useful work to perform.
+            // "config" and "model" are always needed. The three others are
+            // optional, but at least one of trainset/testset must exist, or
+            // there would be nothing useful to do.
             if (!read_required_string(root, "config", result.configuration_file, error) ||
                 !read_required_string(root, "model", result.model_file, error) ||
                 !read_optional_string(root, "trainset", result.trainset_file, error) ||
                 !read_optional_string(root, "testset", result.testset_file, error) ||
-                !read_optional_string(root, "report", result.report_file, error)) return false;
+                !read_optional_string(root, "report", result.report_file, error)) {
+                return false;
+            }
             if (!result.trainset_file && !result.testset_file) {
-                error = "offline configuration requires 'trainset' or 'testset'"; return false;
+                error = "offline configuration requires 'trainset' or 'testset'";
+                return false;
             }
             return true;
         }
 
-        // Online has no model/config file paths: every dataset message carries
-        // its own configuration, and every successful training is published.
+        // ----------------------------- online ----------------------------
+        // Online mode has no data-configuration or model file names: every
+        // dataset message carries its own configuration, and every
+        // successfully trained model is published on NATS.
         if (!root.contains("nats") || !root.at("nats").is_object() ||
             !root.contains("subjects") || !root.at("subjects").is_object() ||
             !root.contains("retry") || !root.at("retry").is_object()) {
             error = "online configuration requires 'nats', 'subjects', and 'retry' objects";
             return false;
         }
+
+        // Short names for the three sub-objects (references, so nothing is copied).
         const json& nats = root.at("nats");
         const json& subjects = root.at("subjects");
         const json& retry = root.at("retry");
+
         std::string address;
         std::uint64_t port = 0;
         if (!read_required_string(nats, "address", address, error) ||
@@ -301,368 +634,633 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
             !read_required_string(subjects, "model_host", result.model_subject, error) ||
             !read_required_string(subjects, "shutdown", result.shutdown_subject, error) ||
             !read_uint64(retry, "delay_ms", result.retry_delay_ms, error) ||
-            !read_uint64(retry, "attempts", result.retry_attempts, error, true)) return false;
-        if (port > 65535) { error = "nats.port must be between 1 and 65535"; return false; }
+            !read_uint64(retry, "attempts", result.retry_attempts, error, true)) {
+            return false;
+        }
+
+        // A TCP port is a number from 1 to 65535 (zero was already rejected).
+        if (port > 65535) {
+            error = "nats.port must be between 1 and 65535";
+            return false;
+        }
+
+        // The address and port form the NATS URL.
         result.nats_url = "nats://" + address + ":" + std::to_string(port);
         return true;
     } catch (const std::exception& exception) {
-        error = std::string("invalid runtime configuration: ") + exception.what(); return false;
+        // json::parse throws for syntax errors; `what()` describes the problem.
+        error = std::string("invalid runtime configuration: ") + exception.what();
+        return false;
     }
 }
 
+// Sends the program's error stream into a file instead of the console.
+//
+// On success, everything written to std::cerr / std::clog / stderr from now on
+// is appended to the file. On failure it returns false with a reason in
+// `error`, and the error stream is left as it was (still the console).
 bool redirect_stderr(const std::string& path, std::string& error) {
-    // Redirect both C stderr and the C++ streams that normally use it. The
-    // file is opened in append mode so restarting the process preserves logs.
-    // Probe first because freopen closes stderr before opening its replacement.
+    // Step 1: probe. std::freopen CLOSES the old stream before it tries the
+    // new file, so if the file could not be opened we would be left with no
+    // error stream at all. Opening the file once ourselves first lets us
+    // detect that problem while the console is still intact. Mode "a" means
+    // "append": create the file if needed, always write at the end, so
+    // restarts never erase old logs.
     std::FILE* probe = std::fopen(path.c_str(), "a");
-    if (!probe) { error = "cannot open log file: " + path; return false; }
-    std::fclose(probe);
-    if (!std::freopen(path.c_str(), "a", stderr)) {
-        error = "cannot redirect stderr to log file: " + path; return false;
-    }
-    std::setvbuf(stderr, nullptr, _IONBF, 0); return true;
-}
-
-bool is_default(const json& value) {
-    // The learner's defaults remain in boost::learner. This helper only
-    // recognizes the configuration spelling that means "leave it unchanged".
-    return value.is_string() && value.get<std::string>() == "default";
-}
-
-bool integer_parameter(const json& value, int& result, const char* name,
-                       std::string& error) {
-    // Parse an integer hyperparameter and reject JSON floating-point values,
-    // even when their mathematical value happens to be a whole number.
-    if (!value.is_number_integer()) {
-        error = std::string("hyperparameter '") + name + "' must be an integer";
+    if (probe == nullptr) {
+        error = "cannot open log file: " + path;
         return false;
     }
-    try { result = value.get<int>(); }
-    catch (...) {
-        error = std::string("hyperparameter '") + name + "' is outside int range";
+    std::fclose(probe);  // the probe has done its job
+
+    // Step 2: re-attach the C error stream (`stderr`) to the file. std::cerr
+    // and std::clog are wired to stderr by default, so they follow it.
+    if (std::freopen(path.c_str(), "a", stderr) == nullptr) {
+        error = "cannot redirect stderr to log file: " + path;
         return false;
     }
+
+    // Step 3: error output is normally unbuffered (every message appears
+    // immediately). Make sure that is still true for the file, so a crash
+    // cannot swallow the last log lines.
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     return true;
 }
 
-bool real_parameter(const json& value, float& result, const char* name,
-                    std::string& error) {
-    // Parse a numeric floating-point hyperparameter. The learner setter still
-    // performs the semantic range check after this conversion.
-    if (!value.is_number()) {
-        error = std::string("hyperparameter '") + name + "' must be numeric";
-        return false;
-    }
-    try { result = value.get<float>(); }
-    catch (...) {
-        error = std::string("hyperparameter '") + name + "' is not a valid float";
-        return false;
-    }
-    return true;
-}
+// ----------------------------------------------------------------------------
+//  Applying hyperparameters to a learner
+// ----------------------------------------------------------------------------
 
-// Applies only explicit numeric overrides. Leaving a field as "default"
-// deliberately leaves the learner's own documented default untouched.
+// Hands every explicit (non-"default") hyperparameter to a learner through its
+// setter functions. A setter returns false when the number is unacceptable to
+// the learner (for example zero max_population); in that case this function
+// stops, puts an explanation into `error` and returns false.
+//
+// Knobs left as "default" are NOT touched, so the only place that knows the
+// default values is the learner itself; this file never guesses them.
 bool apply_hyperparameters(const hyperparameters& values,
                            boost::learner& learner, std::string& error) {
-    // Apply the six validated runtime values to one learner instance. A
-    // failed setter means the number has the wrong semantic range, such as
-    // zero max_population or a negative growth_rate.
-    // The learner owns the authoritative defaults. We call a setter only for
-    // numeric overrides, so "default" cannot accidentally become a guessed
-    // value maintained in this CLI.
-    int integer_value = 0;
-    float real_value = 0.0f;
-    if (!is_default(values.max_features)) {
-        if (!integer_parameter(values.max_features, integer_value, "max_features", error) ||
-            !learner.set_max_features(integer_value)) {
-            if (error.empty()) error = "invalid max_features"; return false;
-        }
+    // `has_value()` asks "does this optional hold a number?" and `*` reads it.
+    if (values.max_features.has_value() &&
+        !learner.set_max_features(*values.max_features)) {
+        error = "learner rejected max_features = " + std::to_string(*values.max_features);
+        return false;
     }
-    if (!is_default(values.min_samples_leaf)) {
-        if (!integer_parameter(values.min_samples_leaf, integer_value, "min_samples_leaf", error) ||
-            !learner.set_min_samples_leaf(integer_value)) {
-            if (error.empty()) error = "invalid min_samples_leaf"; return false;
-        }
+    if (values.min_samples_leaf.has_value() &&
+        !learner.set_min_samples_leaf(*values.min_samples_leaf)) {
+        error = "learner rejected min_samples_leaf = " + std::to_string(*values.min_samples_leaf);
+        return false;
     }
-    if (!is_default(values.min_samples_split)) {
-        if (!integer_parameter(values.min_samples_split, integer_value, "min_samples_split", error) ||
-            !learner.set_min_samples_split(integer_value)) {
-            if (error.empty()) error = "invalid min_samples_split"; return false;
-        }
+    if (values.min_samples_split.has_value() &&
+        !learner.set_min_samples_split(*values.min_samples_split)) {
+        error = "learner rejected min_samples_split = " + std::to_string(*values.min_samples_split);
+        return false;
     }
-    if (!is_default(values.growth_rate)) {
-        if (!real_parameter(values.growth_rate, real_value, "growth_rate", error) ||
-            !learner.set_growth_rate(real_value)) {
-            if (error.empty()) error = "invalid growth_rate"; return false;
-        }
+    if (values.growth_rate.has_value() &&
+        !learner.set_growth_rate(*values.growth_rate)) {
+        error = "learner rejected growth_rate = " + std::to_string(*values.growth_rate);
+        return false;
     }
-    if (!is_default(values.max_population)) {
-        if (!integer_parameter(values.max_population, integer_value, "max_population", error) ||
-            !learner.set_max_population(integer_value)) {
-            if (error.empty()) error = "invalid max_population"; return false;
-        }
+    if (values.max_population.has_value() &&
+        !learner.set_max_population(*values.max_population)) {
+        error = "learner rejected max_population = " + std::to_string(*values.max_population);
+        return false;
     }
-    if (!is_default(values.min_accuracy)) {
-        if (!real_parameter(values.min_accuracy, real_value, "min_accuracy", error) ||
-            !learner.set_min_accuracy(real_value)) {
-            if (error.empty()) error = "invalid min_accuracy"; return false;
-        }
+    if (values.min_accuracy.has_value() &&
+        !learner.set_min_accuracy(*values.min_accuracy)) {
+        error = "learner rejected min_accuracy = " + std::to_string(*values.min_accuracy);
+        return false;
     }
     return true;
 }
 
+// ----------------------------------------------------------------------------
+//  Loading and saving files (used by offline mode)
+// ----------------------------------------------------------------------------
+
+// std::unique_ptr<T> is a smart pointer: it owns a heap object and deletes it
+// automatically when the unique_ptr itself disappears, so we never write
+// `delete` by hand and cannot leak memory. A null unique_ptr is how the
+// functions below say "that failed".
+
+// Loads the data configuration from a file. The `config` constructor reports
+// detailed structural problems itself and leaves an invalid object behind;
+// this wrapper adds the file name to the picture.
 std::unique_ptr<config> load_config_file(const std::string& path) {
-    // Constructing config may print a detailed validation error itself. This
-    // wrapper owns the object so it remains alive while datasets are loaded.
-    // configuration's constructor reports detailed structural errors itself
-    // and leaves an invalid object empty; this wrapper adds the file context.
     std::ifstream file(path);
-    if (!file) { std::cerr << "cannot open configuration file: " << path << '\n'; return nullptr; }
+    if (!file) {
+        std::cerr << "cannot open configuration file: " << path << '\n';
+        return nullptr;
+    }
     auto result = std::make_unique<config>(file);
-    if (!*result) { std::cerr << "configuration file is invalid: " << path << '\n'; return nullptr; }
+    if (!*result) {   // `!*result` asks the config "are you invalid?"
+        std::cerr << "configuration file is invalid: " << path << '\n';
+        return nullptr;
+    }
     return result;
 }
 
-std::unique_ptr<dataset> load_dataset_file(const std::string& path, const config& configuration) {
-    // Dataset construction translates label strings into IDs using the exact
-    // configuration supplied here.
-    // Dataset labels are converted to compact IDs using this exact config, so
-    // the configuration must outlive the returned dataset.
+// Loads a dataset file. The dataset turns label text into compact ids using
+// the configuration it is given, so that configuration must stay alive for as
+// long as the returned dataset is used.
+std::unique_ptr<dataset> load_dataset_file(const std::string& path,
+                                           const config& configuration) {
     std::ifstream file(path);
-    if (!file) { std::cerr << "cannot open dataset file: " << path << '\n'; return nullptr; }
+    if (!file) {
+        std::cerr << "cannot open dataset file: " << path << '\n';
+        return nullptr;
+    }
     auto result = std::make_unique<dataset>(file, configuration);
-    if (!*result) { std::cerr << "dataset file is invalid: " << path << '\n'; return nullptr; }
+    if (!*result) {
+        std::cerr << "dataset file is invalid: " << path << '\n';
+        return nullptr;
+    }
     return result;
 }
 
+// Saves a model to a file. Offline model files contain ONLY the serialized
+// boost; the data configuration stays in its own file and remains the source
+// of goal_id and the feature/label mapping.
 bool write_model_file(const std::string& path, const boost& model) {
-    // Serialize only the boost model for offline use. The configuration is a
-    // separate file in offline mode.
-    // Offline files contain the binary boost only. The separate configuration
-    // file remains the source of goal_id and the feature/label mapping.
+    // Binary mode so no bytes are altered; `trunc` empties any old content.
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file || !model.write(file) || !file) {
-        std::cerr << "failed to write model file: " << path << '\n'; return false;
+        std::cerr << "failed to write model file: " << path << '\n';
+        return false;
     }
     return true;
 }
 
+// Loads a model from a file. boost::read() checks that the file really is a
+// compatible model and returns false for a corrupted or incompatible one.
 bool read_model_file(const std::string& path, boost& model) {
-    // boost::read performs magic/version/digest/endianness validation and
-    // returns false for an incompatible or corrupted model.
     std::ifstream file(path, std::ios::binary);
     if (!file || !model.read(file)) {
-        std::cerr << "model file is invalid or incompatible: " << path << '\n'; return false;
+        std::cerr << "model file is invalid or incompatible: " << path << '\n';
+        return false;
     }
     return true;
 }
 
+// ----------------------------------------------------------------------------
+//  The JSON report
+// ----------------------------------------------------------------------------
+
+// Makes sure the report is a JSON OBJECT (a set of "name": value pairs), which
+// is what we need in order to add the test fields later.
+//
+// The learner fills the report in its own way. If it left the report empty
+// (null) we start a fresh object. If it produced something that is not an
+// object (for example an array of per-stage entries) that data is not thrown
+// away: it is stored inside a new object under the name "training".
+void ensure_report_object(json& report) {
+    // Already an object: nothing to do (so calling this twice is harmless).
+    if (report.is_object()) {
+        return;
+    }
+
+    // Build a new object, keeping whatever the learner produced.
+    json wrapped = json::object();
+    if (!report.is_null()) {
+        wrapped["training"] = std::move(report);
+    }
+    report = std::move(wrapped);
+}
+
+// Adds the three test fields to the report.
+//
+// `evaluation` is a pointer to the result of testing, or a null pointer when
+// there was no testset. JSON null (rather than 0) is written in that case so
+// "not tested" can be told apart from "tested and got 0".
 void update_test_report(json& report, const boost::eval* evaluation,
-                        std::size_t size) {
-    // The pointer is null when no testset was configured. JSON null makes
-    // "not tested" distinguishable from an actual measured zero.
-    // A null evaluation means no testset was supplied. JSON null deliberately
-    // distinguishes "not tested" from a measured zero accuracy or zero size.
-    if (!evaluation) {
+                        std::size_t testset_size) {
+    ensure_report_object(report);
+    if (evaluation == nullptr) {
         report["tests_accuracy"] = nullptr;
         report["tests_size"] = nullptr;
         report["tests_misclassified"] = nullptr;
     } else {
         report["tests_accuracy"] = evaluation->accuracy;
-        report["tests_size"] = size;
+        report["tests_size"] = testset_size;
         report["tests_misclassified"] = evaluation->misclassified.size();
     }
 }
 
+// Writes the finished report. Without a report path it goes to std::cout; with
+// one, the same JSON goes to that file instead (which keeps std::cout free for
+// other tools). Returns false if the file could not be written.
 bool emit_report(const json& report, const std::optional<std::string>& path) {
-    // Reports go to stdout by default. A configured report path receives the
-    // same JSON instead, which keeps stdout available for other automation.
-    if (!path) { std::cout << report.dump(2) << '\n'; return true; }
+    // `dump(2)` turns the JSON into text, indented by 2 spaces per level.
+    if (!path.has_value()) {
+        std::cout << report.dump(2) << '\n';
+        return true;
+    }
+
     std::ofstream file(*path, std::ios::trunc);
-    if (!file) { std::cerr << "cannot open report file: " << *path << '\n'; return false; }
+    if (!file) {
+        std::cerr << "cannot open report file: " << *path << '\n';
+        return false;
+    }
     file << report.dump(2) << '\n';
     return static_cast<bool>(file);
 }
 
+// ----------------------------------------------------------------------------
+//  Training (used by both modes)
+// ----------------------------------------------------------------------------
+
+// Creates one learner, configures it, runs it, and stores the resulting model.
+// `report` receives the learner's own training report (always as a JSON
+// object afterwards, see ensure_report_object).
+//
+// Returns false (after logging why) when the hyperparameters were rejected or
+// the learner produced an empty model. The slow part is the single call to
+// learner.learn(): once it has started it cannot be stopped from outside.
+//
+// The learner keeps references to `samples` and `configuration`, so both must
+// stay alive until this function has returned.
 bool train_model(const dataset& samples, const config& configuration,
                  const hyperparameters& parameters, boost& model, json& report) {
-    // Create, configure, and run one learner. The returned report is the
-    // learner's per-stage training report; callers may add test information.
-    // The learner stores references, so all arguments remain alive until the
-    // returned model has been produced and evaluated by the caller.
     boost::learner learner(samples, configuration);
+
+    // Hand over the explicit hyperparameters; "default" ones stay untouched.
     std::string error;
     if (!apply_hyperparameters(parameters, learner, error)) {
-        std::cerr << error << '\n'; return false;
+        std::cerr << error << '\n';
+        return false;
     }
+
+    // The slow step. `report` is passed exactly as it is (still null) because
+    // the learner decides what shape its report has.
     model = learner.learn(report);
-    if (report.value("population", 0) == 0) {
-        std::cerr << "learner produced an empty model\n"; return false;
+
+    // From here on the report is guaranteed to be a JSON object.
+    ensure_report_object(report);
+
+    // A population of 0 means the learner found nothing worth keeping. We only
+    // judge when the learner actually reported a numeric "population"; when it
+    // did not, we cannot tell and carry on.
+    if (report.contains("population") && report.at("population").is_number() &&
+        report.at("population").get<double>() == 0.0) {
+        std::cerr << "learner produced an empty model\n";
+        return false;
     }
     return true;
 }
 
+// ----------------------------------------------------------------------------
+//  Offline mode
+// ----------------------------------------------------------------------------
+
+// Offline workflow: load the configuration and whichever datasets exist, then
+// either train a model (and save it) or load one, optionally test it, and
+// finally emit one JSON report. Returns the process exit status.
 int run_offline(const runtime_config& settings) {
-    // Offline workflow: load config, load available datasets, either train or
-    // load a model, optionally evaluate, then emit one final JSON report.
-    // Load both datasets before training. This catches a bad testset before a
-    // new model is written, avoiding a successful-looking partial run.
+    // The configuration comes first because every dataset needs it.
     auto configuration = load_config_file(settings.configuration_file);
-    if (!configuration) return 1;
+    if (!configuration) {
+        return 1;
+    }
+
+    // Load BOTH datasets before training anything. A broken testset is then
+    // found before a new model is written, so the run cannot end up looking
+    // half successful.
     std::unique_ptr<dataset> trainset;
-    if (settings.trainset_file) {
+    if (settings.trainset_file.has_value()) {
         trainset = load_dataset_file(*settings.trainset_file, *configuration);
-        if (!trainset) return 1;
+        if (!trainset) {
+            return 1;
+        }
     }
     std::unique_ptr<dataset> testset;
-    if (settings.testset_file) {
+    if (settings.testset_file.has_value()) {
         testset = load_dataset_file(*settings.testset_file, *configuration);
-        if (!testset) return 1;
+        if (!testset) {
+            return 1;
+        }
     }
-    boost model;
-    json report;
+
+    boost model;    // the model we train or load
+    json report;    // the report we will print or save
+
     if (trainset) {
+        // Training case: train, then save the model to the model file.
         std::clog << "training model from " << *settings.trainset_file << '\n';
-        if (!train_model(*trainset, *configuration, settings.parameters, model, report)) return 1;
-        if (!write_model_file(settings.model_file, model)) return 1;
+        if (!train_model(*trainset, *configuration, settings.parameters, model, report)) {
+            return 1;
+        }
+        if (!write_model_file(settings.model_file, model)) {
+            return 1;
+        }
     } else {
+        // No trainset: the model must already exist on disk. Start with an
+        // empty report because no learner has run.
         std::clog << "no trainset supplied; loading model from " << settings.model_file << '\n';
-        if (!read_model_file(settings.model_file, model)) return 1;
+        if (!read_model_file(settings.model_file, model)) {
+            return 1;
+        }
         report = json::object();
     }
+
     if (testset) {
+        // Test the model (fresh or loaded) on the testset.
         const boost::eval evaluation = model.evaluate(*testset, *configuration);
         update_test_report(report, &evaluation, testset->size());
         std::clog << "tested " << testset->size() << " samples; accuracy="
                   << evaluation.accuracy << ", misclassified="
                   << evaluation.misclassified.size() << '\n';
-    } else update_test_report(report, nullptr, 0);
+    } else {
+        // No testset: the three test fields become null.
+        update_test_report(report, nullptr, 0);
+    }
+
+    // Success only if the report could actually be delivered.
     return emit_report(report, settings.report_file) ? 0 : 1;
 }
 
-struct online_state {
-    // This object is shared by the main training thread and NATS callback
-    // threads. Every field below is accessed only while `mutex` is locked.
-    std::mutex mutex;
-    std::condition_variable wake;
-    std::optional<std::string> pending_dataset;
-    bool busy = false;
-    bool shutdown = false;
-    bool connection_closed = false;
+// ----------------------------------------------------------------------------
+//  Online mode: shared state between the NATS threads and the main thread
+// ----------------------------------------------------------------------------
 
-    // NATS callbacks execute on library threads while the main thread trains.
-    // The mutex protects the one-slot handoff. Only one idle dataset is
-    // retained; while busy, every newly arriving dataset is explicitly
-    // discarded as required by the online protocol.
+// All data shared between the NATS callback threads and the main thread.
+//
+// Every member FUNCTION takes the mutex itself, so callers never need to lock
+// anything. The data members are only ever touched while the mutex is held.
+struct online_state {
+    std::mutex mutex;               // protects every member below
+    std::condition_variable wake;   // the "something happened" bell
+    std::optional<std::string> pending_dataset;  // one waiting dataset message, if any
+    bool busy = false;              // true while the main thread handles a dataset
+    bool shutdown = false;          // a shutdown message arrived (sticky)
+    bool connection_closed = false; // the NATS connection is gone for good (sticky)
+
+    // The one connection we are currently relying on (null while none is).
+    // "Connection closed" notices about ANY OTHER connection, such as one from
+    // an earlier failed connection attempt that we closed ourselves, are
+    // ignored. Without this, a notice about an abandoned connection would set
+    // `connection_closed` and make the program quit even though a later
+    // attempt had connected successfully.
+    natsConnection* live_connection = nullptr;
+
+    // What the main thread learns when it wakes up.
+    enum class event {
+        dataset,          // a dataset message to process
+        shutdown,         // stop with status 0
+        connection_lost   // stop with status 1
+    };
+
+    // --- Called by NATS callback threads (they only DROP things off) -------
+
+    // Stores a dataset message for the main thread, or throws it away.
+    //
+    // It is thrown away when the learner is busy, or when another dataset is
+    // already waiting for its turn. This is the "we can only train while idle"
+    // rule: unfinished business always goes first.
     void post_dataset(std::string payload) {
-        // A callback must stay quick: it copies the message and either stores
-        // it in the one-slot mailbox or drops it. It never trains in a NATS
-        // callback thread.
+        // lock_guard locks the mutex now and unlocks it automatically when the
+        // function ends, even if an exception happens.
         std::lock_guard<std::mutex> lock(mutex);
-        if (busy || pending_dataset) {
+
+        if (busy || pending_dataset.has_value()) {
             std::clog << "discarded dataset received while learner was busy or already queued\n";
             return;
         }
-        pending_dataset = std::move(payload);
+
+        pending_dataset = std::move(payload);  // `std::move` hands the text over without copying it
+        wake.notify_one();                     // ring the bell: the main thread has work
+    }
+
+    // Records that a shutdown message arrived. Once set, it never goes away.
+    void post_shutdown() {
+        std::lock_guard<std::mutex> lock(mutex);
+        shutdown = true;
         wake.notify_one();
     }
-    void post_shutdown() {
-        // Shutdown is sticky: once any shutdown message arrives, the main
-        // loop will stop at its next event boundary.
-        std::lock_guard<std::mutex> lock(mutex); shutdown = true; wake.notify_one();
+
+    // Records that a NATS connection was closed for good. Without this the
+    // main thread could sleep forever on a dead connection.
+    //
+    // `closed` says WHICH connection the notice is about. Only a notice about
+    // the connection we are currently relying on counts; all others are
+    // leftovers from connections we already gave up on and are ignored.
+    void post_connection_closed(natsConnection* closed) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (closed != live_connection) {
+            return;
+        }
+        connection_closed = true;
+        wake.notify_one();
     }
-    void post_connection_closed() {
-        // The closed callback prevents the main thread from waiting forever
-        // after NATS has permanently lost the connection.
-        std::lock_guard<std::mutex> lock(mutex); connection_closed = true; wake.notify_one();
+
+    // Called by the main thread right after a connection was established: from
+    // now on, a close notice about THIS connection is a real problem.
+    void track_connection(natsConnection* connection) {
+        std::lock_guard<std::mutex> lock(mutex);
+        live_connection = connection;
     }
-    enum class event { dataset, shutdown, connection_lost };
+
+    // Called by the main thread BEFORE it closes a connection of its own
+    // accord (a failed connection attempt). It stops tracking that connection,
+    // so the close notice this causes is ignored, and it clears any notice
+    // that already arrived, so the next attempt starts from a clean slate.
+    void forget_connection() {
+        std::lock_guard<std::mutex> lock(mutex);
+        live_connection = nullptr;
+        connection_closed = false;
+    }
+
+    // --- Called by the main thread -----------------------------------------
+
+    // Sleeps until there is something to do, then returns it together with the
+    // dataset payload (empty for the other kinds of event).
+    //
+    // When several things are waiting, the order of importance is
+    //     shutdown  >  connection lost  >  dataset
+    // so a stop request is never stuck behind a dataset.
+    //
+    // When a dataset is handed out, `busy` becomes true in the SAME locked
+    // step. That closes the tiny gap in which a second dataset could slip into
+    // the empty mailbox while the first one is being picked up.
     std::pair<event, std::string> wait_for_work() {
-        // The main thread sleeps here instead of polling. The predicate is
-        // checked again after every wake-up to handle spurious wake-ups.
+        // unique_lock is like lock_guard but can be released temporarily,
+        // which condition_variable::wait needs to do while sleeping.
         std::unique_lock<std::mutex> lock(mutex);
-        wake.wait(lock, [&] { return shutdown || connection_closed || pending_dataset.has_value(); });
-        if (shutdown) return {event::shutdown, {}};
-        if (connection_closed) return {event::connection_lost, {}};
+
+        // Sleep until the lambda (a small unnamed function) returns true.
+        // While asleep the mutex is released so callbacks can add work; on
+        // every wake-up the lambda is re-checked, which also protects against
+        // "spurious" wake-ups (the OS waking us for no reason).
+        wake.wait(lock, [&] {
+            return shutdown || connection_closed || pending_dataset.has_value();
+        });
+
+        if (shutdown) {
+            return {event::shutdown, {}};
+        }
+        if (connection_closed) {
+            return {event::connection_lost, {}};
+        }
+
+        // Otherwise a dataset is waiting: take it out of the mailbox.
         busy = true;
         std::string payload = std::move(*pending_dataset);
         pending_dataset.reset();
         return {event::dataset, std::move(payload)};
     }
+
+    // Called by the main thread when it has finished with a dataset, whether
+    // it worked or not, so the callbacks may accept the next one.
     void finish_dataset() {
-        // Called by the main thread after processing, including failure paths,
-        // so callbacks may accept the next dataset.
-        std::lock_guard<std::mutex> lock(mutex); busy = false;
+        std::lock_guard<std::mutex> lock(mutex);
+        busy = false;
+    }
+
+    // True if the program has been told to stop: a shutdown message arrived,
+    // or the NATS connection is gone. The main thread asks this between the
+    // steps of handling a dataset so it can give up early. It removes nothing;
+    // wait_for_work() reports the event afterwards.
+    bool interrupted() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return shutdown || connection_closed;
     }
 };
 
+// ----------------------------------------------------------------------------
+//  NATS callbacks (run on NATS library threads, so they must stay tiny)
+// ----------------------------------------------------------------------------
+
+// Copies a NATS message body into an std::string we own. The message itself
+// belongs to the NATS library until we destroy it in the callbacks below.
 std::string copy_message(natsMsg* message) {
-    // NATS owns the message object. Copy its bytes before destroying it.
     const char* data = natsMsg_GetData(message);
     const int length = natsMsg_GetDataLength(message);
-    if (!data || length <= 0) return {};
+    // An empty body gives an empty string.
+    if (data == nullptr || length <= 0) {
+        return {};
+    }
     return std::string(data, static_cast<std::size_t>(length));
 }
 
+// Called by NATS for every message on the dataset subject. `closure` is the
+// pointer we gave NATS when subscribing: it is our online_state. The unnamed
+// parameters (connection, subscription) are ones we do not need.
 void on_dataset(natsConnection*, natsSubscription*, natsMsg* message, void* closure) {
-    // This callback only transfers ownership of the payload to online_state.
     static_cast<online_state*>(closure)->post_dataset(copy_message(message));
-    natsMsg_Destroy(message);
+    natsMsg_Destroy(message);  // we are done with it; free it
 }
+
+// Called by NATS for every message on the shutdown subject.
 void on_shutdown(natsConnection*, natsSubscription*, natsMsg* message, void* closure) {
-    // The shutdown payload is intentionally ignored: any message is enough.
+    // The payload is deliberately ignored: any message at all is enough.
     static_cast<online_state*>(closure)->post_shutdown();
     natsMsg_Destroy(message);
 }
-void on_connection_closed(natsConnection*, void* closure) {
-    // NATS calls this when the connection is closed for good.
-    static_cast<online_state*>(closure)->post_connection_closed();
+
+// Called by NATS once a connection is closed for good (for example after it
+// ran out of reconnection attempts). NATS tells us which connection it was, and
+// online_state uses that to ignore notices about abandoned connections.
+void on_connection_closed(natsConnection* connection, void* closure) {
+    static_cast<online_state*>(closure)->post_connection_closed(connection);
 }
 
+// ----------------------------------------------------------------------------
+//  NATS setup
+// ----------------------------------------------------------------------------
+
+// Owns the NATS objects so that EVERY way out of the program (early error or
+// normal shutdown) cleans them up automatically in the destructor (the
+// special function C++ runs when an object goes out of scope). Destroying a
+// null pointer is harmless in the NATS API, so half-built sets are fine.
 struct nats_resources {
-    // RAII owner for NATS resources. Destruction closes the connection and
-    // destroys subscriptions on every exit path.
     natsConnection* connection = nullptr;
     natsSubscription* dataset = nullptr;
     natsSubscription* shutdown = nullptr;
+
     nats_resources() = default;
+
+    // Copying would lead to double cleanup, so copying is forbidden.
     nats_resources(const nats_resources&) = delete;
     nats_resources& operator=(const nats_resources&) = delete;
+
     ~nats_resources() {
-        if (connection) natsConnection_Close(connection);
+        // Close first so no more callbacks can start, then free everything.
+        if (connection != nullptr) {
+            natsConnection_Close(connection);
+        }
         natsSubscription_Destroy(dataset);
         natsSubscription_Destroy(shutdown);
         natsConnection_Destroy(connection);
     }
 };
 
+// Connects to NATS and subscribes to the dataset and shutdown subjects,
+// retrying as configured.
+//
+// Each attempt builds a completely fresh connection and subscriptions. A
+// failed attempt is cleaned up BEFORE the pause, so retrying never leaks
+// sockets or leaves callbacks attached to an abandoned connection.
+//
+// Returns true when connected and subscribed, false when all attempts failed.
 bool connect_online(const runtime_config& settings, online_state& state,
-                   nats_resources& resources) {
-    // Try the configured number of times. Each attempt creates a fresh
-    // connection and both subscriptions; a failed attempt is fully cleaned
-    // up before the configured delay.
-    // A fresh options/connection/subscription set is attempted each time.
-    // Failed resources are destroyed before sleeping, so retries do not leak
-    // sockets or leave callbacks attached to an abandoned connection.
+                    nats_resources& resources) {
+    // The pause between attempts is capped at one hour. Without a cap, a huge
+    // number in the JSON would wrap around into a negative duration (and the
+    // program would not pause at all) or overflow inside the clock code.
+    constexpr std::uint64_t max_retry_delay_ms = 3'600'000;
+    const std::uint64_t delay_ms = std::min(settings.retry_delay_ms, max_retry_delay_ms);
+    if (delay_ms != settings.retry_delay_ms) {
+        std::clog << "warning: retry.delay_ms " << settings.retry_delay_ms
+                  << " is too large; using " << delay_ms << " ms instead\n";
+    }
+
     for (std::uint64_t attempt = 1; attempt <= settings.retry_attempts; ++attempt) {
+        // Connection options let us register the "connection closed"
+        // callback. Each step runs only if the previous one succeeded (the
+        // status is still NATS_OK).
         natsOptions* options = nullptr;
         natsStatus status = natsOptions_Create(&options);
-        if (status == NATS_OK) status = natsOptions_SetURL(options, settings.nats_url.c_str());
-        if (status == NATS_OK) status = natsOptions_SetClosedCB(options, on_connection_closed, &state);
-        if (status == NATS_OK) status = natsConnection_Connect(&resources.connection, options);
-        natsOptions_Destroy(options);
-        if (status == NATS_OK)
-            status = natsConnection_Subscribe(&resources.dataset, resources.connection,
-                                               settings.dataset_subject.c_str(), on_dataset, &state);
-        if (status == NATS_OK)
-            status = natsConnection_Subscribe(&resources.shutdown, resources.connection,
-                                               settings.shutdown_subject.c_str(), on_shutdown, &state);
         if (status == NATS_OK) {
-            std::clog << "connected to NATS on attempt " << attempt << '\n'; return true;
+            status = natsOptions_SetURL(options, settings.nats_url.c_str());
         }
-        std::cerr << "NATS attempt " << attempt << " failed: " << natsStatus_GetText(status) << '\n';
-        if (resources.connection) {
+        if (status == NATS_OK) {
+            status = natsOptions_SetClosedCB(options, on_connection_closed, &state);
+        }
+        if (status == NATS_OK) {
+            status = natsConnection_Connect(&resources.connection, options);
+            if (status == NATS_OK) {
+                // Tell the shared state which connection we now rely on, so a
+                // close notice about it is treated as a real problem.
+                state.track_connection(resources.connection);
+            }
+        }
+        natsOptions_Destroy(options);  // the options object is no longer needed
+
+        // Subscribe to the two incoming subjects. `&state` becomes the
+        // `closure` argument the callbacks receive later.
+        if (status == NATS_OK) {
+            status = natsConnection_Subscribe(&resources.dataset, resources.connection,
+                                              settings.dataset_subject.c_str(),
+                                              on_dataset, &state);
+        }
+        if (status == NATS_OK) {
+            status = natsConnection_Subscribe(&resources.shutdown, resources.connection,
+                                              settings.shutdown_subject.c_str(),
+                                              on_shutdown, &state);
+        }
+
+        if (status == NATS_OK) {
+            std::clog << "connected to NATS on attempt " << attempt << '\n';
+            return true;
+        }
+
+        // This attempt failed: say why, then tear down whatever got built.
+        std::cerr << "NATS attempt " << attempt << " of " << settings.retry_attempts
+                  << " failed: " << natsStatus_GetText(status) << '\n';
+        if (resources.connection != nullptr) {
+            // Stop tracking it FIRST. Closing it makes NATS send a "connection
+            // closed" notice, and that notice must not be mistaken for a lost
+            // connection. This also clears any notice that already arrived.
+            state.forget_connection();
             natsConnection_Close(resources.connection);
             natsConnection_Destroy(resources.connection);
             resources.connection = nullptr;
@@ -671,110 +1269,301 @@ bool connect_online(const runtime_config& settings, online_state& state,
         natsSubscription_Destroy(resources.shutdown);
         resources.dataset = nullptr;
         resources.shutdown = nullptr;
-        if (attempt < settings.retry_attempts)
-            std::this_thread::sleep_for(std::chrono::milliseconds(settings.retry_delay_ms));
+
+        // Pause before the next attempt (but not after the last one).
+        if (attempt < settings.retry_attempts) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        }
     }
     return false;
 }
 
+// ----------------------------------------------------------------------------
+//  Online mode: decoding datasets and publishing models
+// ----------------------------------------------------------------------------
+
+// Decodes one dataset message. The payload is two JSON documents glued
+// together: [data configuration][dataset].
+//
+// On success `configuration_json` holds the configuration text as JSON (we
+// need it again when publishing), `configuration` is the built config object
+// and `samples` the dataset. Returns false (after logging) on any problem.
 bool load_online_dataset(const std::string& payload,
                          std::unique_ptr<config>& configuration,
                          std::unique_ptr<dataset>& samples,
                          json& configuration_json) {
-    // Online input is two adjacent documents. First parse the JSON config
-    // prefix, then let dataset consume the remaining JSON array from the same
-    // binary-capable stream.
     try {
+        // Wrap the payload in a stream so we can read it piece by piece.
         std::istringstream stream(payload, std::ios::in | std::ios::binary);
+
+        // `>>` reads exactly ONE JSON document (the configuration) and leaves
+        // the stream positioned right after it, at the start of the dataset.
         stream >> configuration_json;
         if (stream.fail() || !configuration_json.is_object()) {
             std::cerr << "received dataset has an invalid configuration JSON prefix\n";
             return false;
         }
-        // The config is built from a copy of the JSON prefix while dataset
-        // reads the original stream from the first byte after that prefix.
-        // This preserves the concatenated wire format without requiring the
-        // configuration class to retain the original key strings.
+
+        // Build the config object from a copy of that JSON text, so the
+        // original stream stays untouched for the dataset to read next.
         std::istringstream config_stream(configuration_json.dump());
         configuration = std::make_unique<config>(config_stream);
-        if (!*configuration) return false;
+        if (!*configuration) {
+            std::cerr << "received dataset has an invalid configuration\n";
+            return false;
+        }
+
+        // The dataset reads everything that follows the configuration.
         samples = std::make_unique<dataset>(stream, *configuration);
-        return static_cast<bool>(*samples);
+        if (!*samples) {
+            std::cerr << "received dataset is invalid\n";
+            return false;
+        }
+        return true;
     } catch (const std::exception& exception) {
         std::cerr << "received dataset could not be loaded: " << exception.what() << '\n';
         return false;
     }
 }
 
-int run_online(const runtime_config& settings) {
-    // Only this function trains and publishes. Callback threads merely fill
-    // online_state, which gives the busy/drop rule one clear owner.
-    // The main thread is the only thread allowed to train or publish. NATS
-    // callbacks only copy messages into online_state and wake this loop.
-    online_state state;
-    nats_resources resources;
-    if (!connect_online(settings, state, resources)) {
-        std::cerr << "unable to connect to NATS after configured attempts\n"; return 1;
-    }
-    for (;;) {
-        auto [kind, payload] = state.wait_for_work();
-        if (kind == online_state::event::shutdown) return 0;
-        if (kind == online_state::event::connection_lost) {
-            std::cerr << "NATS connection was closed\n"; return 1;
-        }
-        struct guard { online_state& state; ~guard() { state.finish_dataset(); } } busy_guard{state};
+// How an attempt to publish a model ended.
+enum class publish_result {
+    published,   // the server has the message
+    too_large,   // the message exceeds the server's size limit; NOT fatal
+    failed       // a real connection problem; fatal
+};
 
+// Publishes one finished message on `subject` and waits until the NATS server
+// has really received it.
+//
+// The size is checked BEFORE sending, because a NATS server refuses messages
+// larger than its max_payload setting. Oversized messages are reported as
+// `too_large` so the caller can drop that one model and keep running; every
+// other failure is reported as `failed`.
+publish_result publish_model(natsConnection* connection, const std::string& subject,
+                             const std::string& message) {
+    // The server tells us its limit when we connect. Zero means "unknown".
+    const std::int64_t server_limit = natsConnection_GetMaxPayload(connection);
+
+    // The publish function also takes the length as a plain `int`, which sets
+    // a second, hard ceiling of about 2 GB.
+    const std::size_t int_limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+
+    const bool over_server_limit =
+        server_limit > 0 && message.size() > static_cast<std::size_t>(server_limit);
+    if (over_server_limit || message.size() > int_limit) {
+        std::cerr << "trained model message is " << message.size()
+                  << " bytes but the NATS server accepts at most " << server_limit
+                  << " bytes; the model was NOT published (raise max_payload in the "
+                     "NATS server configuration to fix this)\n";
+        return publish_result::too_large;
+    }
+
+    // Publish queues the message locally; Flush waits until the server has
+    // really received it, so failures show up here and not later.
+    natsStatus status = natsConnection_Publish(connection, subject.c_str(),
+                                               message.data(),
+                                               static_cast<int>(message.size()));
+    if (status == NATS_MAX_PAYLOAD) {
+        // The server's limit was not known up front, but it said no anyway.
+        std::cerr << "NATS server refused the " << message.size()
+                  << "-byte trained model as too large; the model was NOT published\n";
+        return publish_result::too_large;
+    }
+    if (status == NATS_OK) {
+        status = natsConnection_Flush(connection);
+    }
+    if (status != NATS_OK) {
+        std::cerr << "failed to publish trained model: " << natsStatus_GetText(status) << '\n';
+        return publish_result::failed;
+    }
+    return publish_result::published;
+}
+
+// What happened to one dataset.
+enum class dataset_outcome {
+    finished,   // trained and published
+    dropped,    // given up on (bad data, rejected settings, too big, or a stop request); keep running
+    fatal       // a problem the service cannot recover from; exit with status 1
+};
+
+// Handles ONE dataset message from start to finish: decode it, train, build
+// the outgoing message and publish it. It never throws: every exception is
+// caught, logged, and turns into `dropped`, so one bad dataset can never take
+// the service down.
+//
+// Between the steps it asks whether a shutdown (or a lost connection) has
+// arrived. The training call itself cannot be interrupted, but the moment it
+// returns (or the moment any other step ends) a pending stop is honoured and
+// the work is thrown away.
+dataset_outcome handle_dataset(const std::string& payload,
+                               const runtime_config& settings,
+                               online_state& state, natsConnection* connection) {
+    try {
+        // Step 1: decode the message into a configuration and a dataset.
         std::unique_ptr<config> configuration;
         std::unique_ptr<dataset> samples;
         json configuration_json;
-        if (!load_online_dataset(payload, configuration, samples, configuration_json)) continue;
+        if (!load_online_dataset(payload, configuration, samples, configuration_json)) {
+            return dataset_outcome::dropped;
+        }
 
+        // Checkpoint: do not even start the slow training if we are stopping.
+        if (state.interrupted()) {
+            std::clog << "dropped a dataset before training: shutdown or lost connection\n";
+            return dataset_outcome::dropped;
+        }
+
+        // Step 2: train. Nothing can interrupt this call once it has begun.
+        std::clog << "training on " << samples->size() << " samples\n";
         boost model;
         json report;
         if (!train_model(*samples, *configuration, settings.parameters, model, report)) {
-            std::cerr << "received dataset could not be trained\n"; continue;
+            std::cerr << "received dataset could not be trained\n";
+            return dataset_outcome::dropped;
         }
+
+        // Checkpoint: learn() has returned, so this is the first moment a stop
+        // request that came in during training can be honoured. The freshly
+        // trained model is not published.
+        if (state.interrupted()) {
+            std::clog << "discarded a trained model: shutdown or lost connection\n";
+            return dataset_outcome::dropped;
+        }
+
+        // Step 3: serialize the model into bytes held in memory.
         std::ostringstream model_stream(std::ios::out | std::ios::binary);
         if (!model.write(model_stream)) {
-            std::cerr << "trained model could not be serialized\n"; continue;
+            std::cerr << "trained model could not be serialized\n";
+            return dataset_outcome::dropped;
         }
+
+        // Step 4: the outgoing message is [configuration JSON][model bytes],
+        // the layout the PhantomX-thinker reads. The configuration is sent
+        // back as received, so goal_id travels with the model.
         const std::string message = configuration_json.dump() + model_stream.str();
-        natsStatus status = natsConnection_Publish(resources.connection,
-                                                    settings.model_subject.c_str(),
-                                                    message.data(), static_cast<int>(message.size()));
-        if (status == NATS_OK) status = natsConnection_Flush(resources.connection);
-        if (status != NATS_OK) {
-            std::cerr << "failed to publish trained model: " << natsStatus_GetText(status) << '\n';
-            return 1;
+
+        // Checkpoint: last chance to stop before talking to the network.
+        if (state.interrupted()) {
+            std::clog << "discarded a trained model: shutdown or lost connection\n";
+            return dataset_outcome::dropped;
         }
+
+        // Step 5: publish.
+        switch (publish_model(connection, settings.model_subject, message)) {
+            case publish_result::published:
+                break;
+            case publish_result::too_large:
+                return dataset_outcome::dropped;   // logged already; keep serving
+            case publish_result::failed:
+                return dataset_outcome::fatal;     // logged already
+        }
+
         std::clog << "trained and published model for " << samples->size()
                   << " samples; report=" << report.dump() << '\n';
+        return dataset_outcome::finished;
+    } catch (const std::exception& exception) {
+        std::cerr << "dropped a dataset because of an unexpected error: "
+                  << exception.what() << '\n';
+        return dataset_outcome::dropped;
+    } catch (...) {
+        // `...` catches anything at all, even things that are not std::exception.
+        std::cerr << "dropped a dataset because of an unknown error\n";
+        return dataset_outcome::dropped;
     }
 }
 
-} // namespace
+// ----------------------------------------------------------------------------
+//  Online mode: the main loop
+// ----------------------------------------------------------------------------
+
+// Connects, then serves datasets until told to stop. Returns the process exit
+// status (see the header comment). Only this thread trains and publishes; the
+// NATS callbacks merely fill `online_state` and ring the bell.
+int run_online(const runtime_config& settings) {
+    // Declaration order matters: locals are destroyed in reverse order, so
+    // `resources` (which stops all callbacks) is cleaned up BEFORE `state`,
+    // which the callbacks use. That way no callback can touch a destroyed
+    // object.
+    online_state state;
+    nats_resources resources;
+
+    if (!connect_online(settings, state, resources)) {
+        std::cerr << "unable to connect to NATS after " << settings.retry_attempts
+                  << " attempts\n";
+        return 1;
+    }
+
+    // Loop forever; the only ways out are the `return` statements below.
+    for (;;) {
+        // Sleep until a dataset, a shutdown or a lost connection shows up.
+        auto [kind, payload] = state.wait_for_work();
+
+        if (kind == online_state::event::shutdown) {
+            std::clog << "shutdown requested\n";
+            return 0;   // the one and only exit with status 0
+        }
+        if (kind == online_state::event::connection_lost) {
+            std::cerr << "NATS connection was closed\n";
+            return 1;
+        }
+
+        // A dataset: do all the work, then declare ourselves idle again so
+        // the next dataset is accepted.
+        const dataset_outcome outcome =
+            handle_dataset(payload, settings, state, resources.connection);
+        state.finish_dataset();
+
+        if (outcome == dataset_outcome::fatal) {
+            return 1;
+        }
+        // finished or dropped: back to the top. If a stop request interrupted
+        // the work, wait_for_work() returns it immediately.
+    }
+}
+
+}  // namespace
 
 int main(int argc, char* argv[]) {
-    // The CLI intentionally requires exactly one runtime configuration path.
-    // All deployment choices belong in that file, not in compiled defaults.
+    // Deployment-specific settings must come from the supplied JSON file.
+    // Refuse both missing and extra command-line arguments. (argv[0] is the
+    // program name, so exactly one real argument means argc == 2.)
     if (argc != 2) {
-        std::cerr << "usage: PhantomX-learner <runtime-config.json>\n"; return 2;
+        std::cerr << "usage: PhantomX-learner <runtime-config.json>\n";
+        return 2;
     }
-    // Store the parsed, validated runtime settings in a typed structure.
+
+    // Step 1: read and validate the runtime JSON. Errors here still go to the
+    // normal console because the log file name is not known yet.
     runtime_config settings;
-    // `error` receives a human-readable validation or file-opening message.
     std::string error;
-    // Do not open model/dataset files or connect to NATS until validation is complete.
     if (!read_runtime_config(argv[1], settings, error)) {
-        std::cerr << error << '\n'; return 1;
+        std::cerr << error << '\n';
+        return 1;
     }
-    // Redirect only after parsing, because the log filename comes from JSON.
-    if (settings.log_file) {
+
+    // Step 2: optional log redirect. A failure is only a warning: the
+    // redirect leaves stderr untouched when it fails, so the warning is still
+    // visible on the console.
+    if (settings.log_file.has_value()) {
         std::string log_error;
-        if (!redirect_stderr(*settings.log_file, log_error))
-            std::cerr << "warning: " << log_error << "; continuing with stderr\n";
+        if (!redirect_stderr(*settings.log_file, log_error)) {
+            std::cerr << "warning: " << log_error
+                      << "; continuing with the normal error output\n";
+        }
     }
-    // Dispatch to exactly one mode selected by the validated `mode` field.
-    return settings.selected_mode == mode::offline
-        ? run_offline(settings) : run_online(settings);
+
+    // Step 3: run the selected mode. The try/catch is the last safety net: any
+    // exception that escaped the code above is logged here, and the program
+    // ends with a clean status 1 instead of crashing.
+    try {
+        return settings.selected_mode == mode::offline ? run_offline(settings)
+                                                       : run_online(settings);
+    } catch (const std::exception& exception) {
+        std::cerr << "fatal error: " << exception.what() << '\n';
+        return 1;
+    } catch (...) {
+        std::cerr << "fatal error: unknown exception\n";
+        return 1;
+    }
 }
