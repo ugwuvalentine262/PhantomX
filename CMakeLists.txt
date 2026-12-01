@@ -25,12 +25,13 @@ cmake_minimum_required(VERSION 3.20)
 #      -DNATS_ROOT=/path/to/nats.c/build \
 #      -DOPENSSL_ROOT_DIR=/path/to/openssl
 #
-#  On Windows, explicit paths are often clearer:
+#  If dependencies are installed outside the platform's normal search paths,
+#  pass explicit, platform-appropriate paths:
 #
-#    cmake -S . -B build -G Ninja ^
-#      -DNATS_INCLUDE_DIR=C:/deps/nats/include ^
-#      -DNATS_STATIC_LIBRARY=C:/deps/nats/lib/nats_static.lib ^
-#      -DOPENSSL_ROOT_DIR=C:/deps/openssl
+#    cmake -S . -B build -G Ninja \
+#      -DCMAKE_PREFIX_PATH=/path/to/nats \
+#      -DNATS_ROOT=/path/to/nats \
+#      -DOPENSSL_ROOT_DIR=/path/to/openssl
 #
 #  Static-linking note
 #  -------------------
