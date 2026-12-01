@@ -11,12 +11,13 @@
 //  goal identifier and tree ensemble.
 //
 //  --------------------------------------------------------------------------
-//  Binary format, version 2
+//  Binary format, version 3
 //  --------------------------------------------------------------------------
 //
 //  The complete file is laid out as:
 //
 //      magic bytes              "PHANTOMX-BOOST"
+//      uint8                   writer endianness (endianness enum value)
 //      uint32                  format version
 //      uint64                  payload size
 //      byte[payload size]      serialized boost payload
@@ -43,9 +44,10 @@
 //  trailing bytes, and the complete model has passed verification. A failed
 //  read does not partially replace the existing model.
 //
-//  The format stores raw fixed-width integer and floating-point representations.
-//  It is intended as a compact local model format, not a normalized
-//  cross-platform wire protocol.
+//  The format stores raw fixed-width integer and floating-point representations
+//  in the writer's native byte order. The endianness marker is checked before
+//  any multi-byte field is interpreted. A model written on a different byte
+//  order is rejected; the reader does not silently byte-swap native payloads.
 //
 // ============================================================================
 
@@ -63,6 +65,7 @@
 
 #include <configuration.hpp>
 #include <dataset.hpp>
+#include "serialization.hpp"
 
 #include "thinker/boost.hpp"
 
@@ -85,9 +88,9 @@ namespace {
 constexpr char magic[] = "PHANTOMX-BOOST";
 
 // The version number identifies the layout of the bytes following magic.
-// Version 2 adds a payload-size field and a SHA-256 digest after the
-// authenticated payload.
-constexpr std::uint32_t format_version = 2;
+// Version 2 added a payload-size field and a SHA-256 digest. Version 3 adds
+// the one-byte writer-endianness marker after the magic bytes.
+constexpr std::uint32_t format_version = 3;
 constexpr std::size_t digest_size = picosha2::k_digest_size;
 
 // Writes a trivially-copyable value directly to the output stream.
@@ -253,6 +256,7 @@ boost::eval boost::evaluate(const dataset& _dataset,
 // Writes the boosting model in this order:
 //
 //   magic bytes
+//   uint8 writer endianness marker
 //   uint32 format version
 //   uint64 goal ID
 //   uint64 payload size
@@ -267,6 +271,12 @@ bool boost::write(std::ostream& _os) const
     // Write the fixed signature without its terminating null character.
     // This is a byte-level file marker, not a stored C string.
     if (!_os.write(magic, sizeof(magic) - 1)) return false;
+
+    // Write byte order before every native-endian multi-byte field. This lets
+    // the reader reject an incompatible host before decoding the version,
+    // payload size, goal ID, or tree count.
+    const auto byte_order = native_endianness();
+    if (!write_value(_os, byte_order)) return false;
 
     // Build the complete payload first. This makes the exact bytes covered
     // by SHA-256 explicit and lets the outer reader verify the ensemble
@@ -312,6 +322,15 @@ bool boost::read(std::istream& _is)
     char header[sizeof(magic) - 1] = {};
     if (!_is.read(header, sizeof(header))) return false;
     if (!std::equal(std::begin(header), std::end(header), magic)) return false;
+
+    // Endianness is one byte, so this compatibility check is safe before
+    // reading the native-endian version and payload size. The rest of the
+    // model is rejected if it was written by an opposite-endian host.
+    endianness saved_endianness{};
+    if (!read_value(_is, saved_endianness) ||
+        saved_endianness != native_endianness()) {
+        return false;
+    }
 
     // Read the payload size before allocating. The goal ID and tree count
     // themselves are inside the authenticated payload.

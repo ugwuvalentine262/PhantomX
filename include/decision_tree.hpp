@@ -36,6 +36,9 @@
 //    child references are positive indexes into `nodes_`; each non-root node is
 //    referenced exactly once.
 //
+//    Binary serialization records the writer's endianness before any native
+//    multi-byte field. `read()` rejects a model from an opposite-endian host.
+//
 // ============================================================================
 
 #ifndef DECISION_TREE

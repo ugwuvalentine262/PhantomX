@@ -19,6 +19,10 @@
 //      have access to `boost`'s private members (`goal_id_`, `ensemble_`)
 //      and can populate / read them directly without extra accessors.
 //
+//  Serialized boost models record the writer's endianness before their native
+//  binary fields. Loading rejects an opposite-endian model. The JSON
+//  configuration used alongside a model is text and is not affected.
+//
 // ============================================================================
 
 #ifndef BOOST_HPP

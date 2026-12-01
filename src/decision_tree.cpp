@@ -10,12 +10,13 @@
 //  to bytes and reconstructs them from bytes later.
 //
 //  --------------------------------------------------------------------------
-//  Binary format, version 3
+//  Binary format, version 4
 //  --------------------------------------------------------------------------
 //
 //  The complete file is laid out as:
 //
 //      magic bytes              "PHANTOMX-DT"
+//      uint8                   writer endianness (endianness enum value)
 //      uint32                  format version
 //      uint64                  payload size
 //      byte[payload size]      serialized tree payload
@@ -49,9 +50,11 @@
 //  coordinate count, unique non-negative `x` values, and unique `y` values that
 //  cover [0, coordinate count). See is_valid_tree() and is_valid_leaf().
 //
-//  The format stores raw fixed-width integer and floating-point representations.
-//  It is intended as a compact local model format, not a normalized
-//  cross-platform wire protocol.
+//  The format stores raw fixed-width integer and floating-point representations
+//  in the writer's native byte order. The endianness marker is checked before
+//  the version, payload size, or payload is interpreted. A reader on a
+//  different byte order rejects the model instead of trying to reinterpret
+//  those values.
 //
 // ============================================================================
 
@@ -68,6 +71,7 @@
 #include <vector>
 
 #include <picosha2/picosha2.h>
+#include "serialization.hpp"
 
 namespace PhantomX {
 
@@ -92,8 +96,9 @@ constexpr char magic[] = "PHANTOMX-DT";
 // a new version can be introduced and old files can be rejected or migrated
 // explicitly instead of being read incorrectly. Version 2 added a
 // payload-size field and a SHA-256 digest after the payload. Version 3 stores
-// leaf weights as doubles instead of floats.
-constexpr std::uint32_t format_version = 3;
+// leaf weights as doubles instead of floats. Version 4 adds the one-byte
+// writer-endianness marker after the magic bytes.
+constexpr std::uint32_t format_version = 4;
 constexpr std::size_t digest_size = picosha2::k_digest_size;
 
 // Writes one trivially-copyable value as raw bytes.
@@ -412,8 +417,14 @@ bool decision_tree::write(std::ostream& _os) const
     // sequence of file bytes, not a C string stored in the model file.
     if (!_os.write(magic, sizeof(magic) - 1)) return false;
 
-    // The version is written immediately after the signature so read() can
-    // reject unsupported layouts before allocating any model storage.
+    // Write byte order before every native-endian multi-byte field. This lets
+    // the reader reject an incompatible host before decoding the version.
+    const auto byte_order = native_endianness();
+    if (!write_value(_os, byte_order)) return false;
+
+    // The version follows the one-byte endianness marker so read() can reject
+    // both incompatible byte order and unsupported layouts before allocating
+    // any model storage.
     // Build the complete payload in memory first. This gives us the exact byte
     // sequence that will be hashed and also lets the reader know exactly where
     // this tree ends when it is nested inside a boost ensemble.
@@ -470,6 +481,15 @@ bool decision_tree::read(std::istream& _is)
     char header[sizeof(magic) - 1] = {};
     if (!_is.read(header, sizeof(header))) return false;
     if (!std::equal(std::begin(header), std::end(header), magic)) return false;
+
+    // Check compatibility before reading the native-endian version and
+    // payload size. Otherwise a foreign byte order could turn those fields
+    // into misleading values or an unsafe allocation request.
+    endianness saved_endianness{};
+    if (!read_value(_is, saved_endianness) ||
+        saved_endianness != native_endianness()) {
+        return false;
+    }
 
     // Read the version and payload size before allocating. Unsupported versions
     // must be rejected because their record layout may differ.
