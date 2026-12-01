@@ -12,7 +12,7 @@
 //
 //    2. `learn(report)` returns a fully trained `boost` model. Internally it
 //       populates that model's `ensemble_` one stage at a time, growing at
-//       most `max_population_` trees for the goal identified by `goal_id_`.
+//       most `max_population_` trees for the goal identified by the config.
 //
 //    3. Each individual tree is produced by `decision_tree::learner::learn()`,
 //       which already accepts a subset of sample indexes — so a boosting
@@ -28,7 +28,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include <boost.hpp>           // declares `boost` (goal_id_, ensemble_, ...)
+#include <boost.hpp>           // declares `boost` (ensemble, serialization, ...)
 #include <dataset.hpp>         // declares `dataset`, `indexes`, `coordinates`
 #include <configuration.hpp>   // declares `config` (feature grouping data)
 #include <decision_tree.hpp>   // declares `decision_tree` and its learner
@@ -53,10 +53,6 @@ class boost::learner {
     // Feature grouping/configuration data (read-only reference).
     // The config must outlive the learner.
     const config& config_;
-
-    // Mirrors `boost::goal_id_`. Identifies which goal this learner is
-    // boosting for.
-    const uint64_t goal_id_;
 
     // -------- Hyper-parameters ------- //
 
@@ -109,14 +105,12 @@ public:
     // Constructor
     // ------------------------------------------------------------------------
 
-    // Initializes the learner with a dataset, a feature configuration, and
-    // the goal id.
+    // Initializes the learner with a dataset and feature configuration. The
+    // configuration carries the goal identifier.
     //
     // `_dataset` and `_config` are stored by reference and must outlive the
     // learner.
-    learner(const dataset& _dataset,
-            const config& _config,
-            uint64_t _goal_id);
+    learner(const dataset& _dataset, const config& _config);
 
     // ------------------------------------------------------------------------
     // Hyper-parameter setters
@@ -197,8 +191,8 @@ public:
     // ------------------------------------------------------------------------
 
     // Trains the boosting model and returns the resulting `boost` object.
-    // The dataset, feature configuration, and goal id are taken from the
-    // members initialized by the constructor.
+    // The dataset and feature configuration are taken from the members
+    // initialized by the constructor.
     //
     // `_report` is replaced with a JSON object containing:
     //

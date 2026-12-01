@@ -16,7 +16,7 @@
 //      and defined in their respective implementation headers.
 //
 //    - Because `learner` and `thinker` are nested types of `boost`, they
-//      have access to `boost`'s private members (`goal_id_`, `ensemble_`)
+//      have access to `boost`'s private ensemble member
 //      and can populate / read them directly without extra accessors.
 //
 //  Serialized boost models record the writer's endianness before their native
@@ -49,8 +49,9 @@ class dataset;
 // type owns the model state and serialization operations.
 //
 // Concretely, a `boost` instance represents a single trained gradient-boosted
-// model for one goal: it owns the target/goal identifier and the sequence of
-// decision trees that, taken together, approximate the target function.
+// model for one configured goal: it owns the sequence of decision trees that,
+// taken together, approximate the target function. The goal identifier itself
+// is owned by the accompanying configuration.
 // ----------------------------------------------------------------------------
 struct boost {
 
@@ -87,11 +88,11 @@ struct boost {
     // ------------------------------------------------------------------------
 
     // The gradient boosting learning algorithm. Defined in its own header.
-    // Fills in `ensemble_` and `goal_id_` when training.
+    // Fills in `ensemble_` when training.
     class learner;
 
     // The gradient boosting prediction algorithm. Defined in its own header.
-    // Reads `ensemble_` and `goal_id_` when predicting.
+    // Reads `ensemble_` when predicting.
     class thinker;
 
 private:
@@ -106,11 +107,6 @@ private:
     // ordered by boosting stage. Populated by `boost::learner` and consumed
     // by `boost::thinker`.
     std::vector<decision_tree> ensemble_;
-
-    // The goal/target id of the boosting model. Identifies which goal this
-    // ensemble was trained for. Kept in sync with
-    // `boost::learner::goal_id_`.
-    std::uint64_t goal_id_;
 
 public:
 
@@ -146,16 +142,16 @@ public:
     // to the specified output-stream. Returns true iff the
     // operation completed successfully.
     //
-    // The goal id and every tree in the ensemble are serialized; each tree
-    // delegates to `decision_tree::write()`.
+    // Every tree in the ensemble is serialized; each tree delegates to
+    // `decision_tree::write()`. The goal identifier is part of configuration.
     bool write(std::ostream& _os) const;
 
     // Reads the nodes and leaf data of the gradient boosting model
     // from the specified input-stream. Returns true iff the
     // operation completed successfully.
     //
-    // Reconstructs the goal id and every tree in the ensemble from the
-    // stream; each tree delegates to `decision_tree::read()`.
+    // Reconstructs every tree in the ensemble from the stream; each tree
+    // delegates to `decision_tree::read()`.
     bool read(std::istream& _is);
 };
 

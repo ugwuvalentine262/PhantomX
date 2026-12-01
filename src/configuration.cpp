@@ -209,7 +209,7 @@ int validate_int_value(const json& value, const std::string& where) {
 // ----------------------------------------------------------------------------
 
 // Verifies that `root` is a JSON object containing the required top-level keys
-// `"x"`, `"y"`, and `"args"`. Extra root-level keys are permitted and ignored
+// `"x"`, `"y"`, `"args"`, and `"goal_id"`. Extra root-level keys are permitted and ignored
 // later.
 void validate_root(const json& root) {
     // The document must be `{ ... }`, not an array, string, number, etc.
@@ -221,12 +221,25 @@ void validate_root(const json& root) {
     // Only presence is checked here. The type and contents of each section
     // are validated later by the section-specific validators, which can give
     // far more precise messages.
-    for (const char* key : {"x", "y", "args"}) {
+    for (const char* key : {"x", "y", "args", "goal_id"}) {
         if (!root.contains(key)) {
             throw ValidationError(
                 std::string("Root object is missing required key \"") + key + "\".");
         }
     }
+}
+
+// Reads the unsigned 64-bit goal identifier from JSON. Explicit type checks
+// reject floats, booleans, strings, null, negative values, and other JSON
+// types instead of allowing an implicit narrowing conversion.
+std::uint64_t validate_goal_id(const json& value) {
+    if (value.is_number_unsigned()) return value.get<std::uint64_t>();
+    if (value.is_number_integer()) {
+        const auto signed_value = value.get<std::int64_t>();
+        if (signed_value >= 0) return static_cast<std::uint64_t>(signed_value);
+    }
+    throw ValidationError(
+        "\"goal_id\" must be a non-negative integer representable by uint64_t.");
 }
 
 // ----------------------------------------------------------------------------
@@ -586,7 +599,8 @@ configuration::operator bool() const noexcept {
 //   {
 //     "x":    { "<key>": [non-negative integers, at least one], ... },
 //     "y":    { "<key>": [non-negative integers, at least one], ... },
-//     "args": [ ["<key in y>", ...], ... ]
+//     "args": [ ["<key in y>", ...], ... ],
+//     "goal_id": <unsigned 64-bit integer>
 //   }
 //
 // Limits: "y" may hold at most `max_y_groups` keys and "args" at most
@@ -622,6 +636,10 @@ configuration::configuration(std::istream& _is) {
         const json& x_json = root.at("x");
         const json& y_json = root.at("y");
         const json& args_json = root.at("args");
+
+        // The goal belongs to the configuration that defines the target
+        // groups. It remains valid even when its numeric value is zero.
+        goal_id = validate_goal_id(root.at("goal_id"));
 
         // ---- Step 3: build and validate "x" and "y" ----
         //
@@ -682,6 +700,7 @@ configuration::configuration(std::istream& _is) {
     x.clear();
     y.clear();
     args.clear();
+    goal_id = 0;
 }
 
 } // namespace PhantomX

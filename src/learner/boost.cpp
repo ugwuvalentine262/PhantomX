@@ -28,8 +28,9 @@ namespace PhantomX {
 // Constructor
 // ------------------------------------------------------------------------
 
-// Stores references to the dataset and the feature configuration (neither
-// is copied, so both must outlive the learner) and records the goal id.
+// Stores references to the dataset and feature configuration (neither is
+// copied, so both must outlive the learner). The goal identifier is owned by
+// the configuration and is not duplicated in the learner.
 //
 // Every other member keeps the default value given by its in-class
 // initializer in boost.hpp:
@@ -43,11 +44,9 @@ namespace PhantomX {
 //
 // `ensemble_` starts out empty; it is filled in by `learn()`.
 boost::learner::learner(const dataset& _dataset,
-                        const config& _config,
-                        std::uint64_t _goal_id)
+                        const config& _config)
     : dataset_(_dataset),
-      config_(_config),
-      goal_id_(_goal_id)
+      config_(_config)
 {
 }
 
@@ -184,7 +183,7 @@ float boost::learner::get_min_accuracy() const
 // ------------------------------------------------------------------------
 
 // Trains the boosting model: grows up to `max_population_` decision trees
-// for the goal `goal_id_`, pushes them into `ensemble_` one stage at a
+// for the goal described by `config_`, pushes them into `ensemble_` one stage at a
 // time, evaluates the growing ensemble, and returns the resulting model.
 //
 // The caller-provided JSON report is rebuilt for this training run. Each
@@ -207,8 +206,6 @@ boost boost::learner::learn(nlohmann::json& _report)
     }
 
     boost model;
-    model.goal_id_ = goal_id_;
-
     // Start with a uniform distribution. Every sample has the same influence
     // on the first tree; later iterations selectively replace the weights of
     // misclassified samples and then normalize the complete vector.

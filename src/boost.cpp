@@ -8,10 +8,10 @@
 //  This file does not implement gradient-boosting training or prediction.
 //  Those responsibilities belong to boost::learner and boost::thinker. The
 //  model container implemented here persists and restores only the trained
-//  goal identifier and tree ensemble.
+//  tree ensemble. The goal identifier belongs to the accompanying config.
 //
 //  --------------------------------------------------------------------------
-//  Binary format, version 3
+//  Binary format, version 4
 //  --------------------------------------------------------------------------
 //
 //  The complete file is laid out as:
@@ -23,8 +23,8 @@
 //      byte[payload size]      serialized boost payload
 //      byte[32]                SHA-256 digest of the payload
 //
-//  The payload contains the goal identifier, tree count, and the serialized
-//  trees in ensemble order. Tree order is significant because boosting applies
+//  The payload contains the tree count and serialized trees in ensemble order.
+//  Tree order is significant because boosting applies
 //  trees sequentially; swapping two otherwise identical trees changes the
 //  resulting model.
 //
@@ -33,13 +33,13 @@
 //  the outer reader consume exactly one tree at a time while the inner reader
 //  verifies that tree's contents independently.
 //
-//  The outer SHA-256 covers the complete boost payload, including the goal ID,
-//  tree count, and every serialized tree byte. It detects corruption and
+//  The outer SHA-256 covers the complete boost payload, including the tree
+//  count and every serialized tree byte. It detects corruption and
 //  unexpected changes, but SHA-256 alone does not authenticate the producer:
 //  someone who can replace a model can also recalculate its public digest. A
 //  MAC or digital signature is required when producer authenticity matters.
 //
-//  Deserialization is transactional. The incoming goal ID and tree vector are
+//  Deserialization is transactional. The incoming tree vector is
 //  held in temporary values until every tree has been read, the payload has no
 //  trailing bytes, and the complete model has passed verification. A failed
 //  read does not partially replace the existing model.
@@ -88,17 +88,17 @@ namespace {
 constexpr char magic[] = "PHANTOMX-BOOST";
 
 // The version number identifies the layout of the bytes following magic.
-// Version 2 added a payload-size field and a SHA-256 digest. Version 3 adds
-// the one-byte writer-endianness marker after the magic bytes.
-constexpr std::uint32_t format_version = 3;
+// Version 2 added a payload-size field and a SHA-256 digest. Version 3 added
+// the one-byte writer-endianness marker. Version 4 removes the duplicated goal
+// identifier from the model payload because it now lives in configuration.
+constexpr std::uint32_t format_version = 4;
 constexpr std::size_t digest_size = picosha2::k_digest_size;
 
 // Writes a trivially-copyable value directly to the output stream.
 //
 // The model currently uses fixed-width integer fields for the serialized
-// metadata. The helper is also used for goal_id_, which is uint64_t. Raw
-// binary output keeps the format compact, but does not normalize byte order
-// or floating-point representation for cross-platform interchange.
+// metadata. Raw binary output keeps the format compact, but does not normalize
+// byte order or floating-point representation for cross-platform interchange.
 template <typename T>
 bool write_value(std::ostream& os, const T& value)
 {
@@ -258,9 +258,8 @@ boost::eval boost::evaluate(const dataset& _dataset,
 //   magic bytes
 //   uint8 writer endianness marker
 //   uint32 format version
-//   uint64 goal ID
 //   uint64 payload size
-//   payload: uint64 goal ID, uint64 tree count, serialized trees
+//   payload: uint64 tree count, serialized trees
 //   32-byte SHA-256 digest of the payload
 //
 // The order of trees matters because boosting combines them sequentially. The
@@ -274,7 +273,7 @@ bool boost::write(std::ostream& _os) const
 
     // Write byte order before every native-endian multi-byte field. This lets
     // the reader reject an incompatible host before decoding the version,
-    // payload size, goal ID, or tree count.
+    // payload size or tree count.
     const auto byte_order = native_endianness();
     if (!write_value(_os, byte_order)) return false;
 
@@ -282,9 +281,6 @@ bool boost::write(std::ostream& _os) const
     // by SHA-256 explicit and lets the outer reader verify the ensemble
     // before changing the current model.
     std::ostringstream payload_stream(std::ios::out | std::ios::binary);
-
-    // goal_id_ identifies the target/goal represented by this ensemble.
-    if (!write_value(payload_stream, goal_id_)) return false;
 
     // The count allows read() to know exactly how many decision_tree
     // records follow. uint64_t avoids making the file layout depend on
@@ -318,7 +314,7 @@ bool boost::write(std::ostream& _os) const
 bool boost::read(std::istream& _is)
 {
     // Read and validate the signature before interpreting any subsequent
-    // bytes as version, goal ID, or collection counts.
+    // bytes as version or collection counts.
     char header[sizeof(magic) - 1] = {};
     if (!_is.read(header, sizeof(header))) return false;
     if (!std::equal(std::begin(header), std::end(header), magic)) return false;
@@ -332,8 +328,8 @@ bool boost::read(std::istream& _is)
         return false;
     }
 
-    // Read the payload size before allocating. The goal ID and tree count
-    // themselves are inside the authenticated payload.
+    // Read the payload size before allocating. The tree count is inside the
+    // authenticated payload.
     std::uint32_t version = 0;
     std::uint64_t payload_size = 0;
 
@@ -346,17 +342,15 @@ bool boost::read(std::istream& _is)
     }
 
     // Read exactly this model's payload and verify it before interpreting
-    // any goal or tree count supplied by the file.
+    // the tree count supplied by the file.
     std::string payload(static_cast<std::size_t>(payload_size), '\0');
     _is.read(payload.data(), static_cast<std::streamsize>(payload.size()));
     if (!_is || !read_and_verify_digest(_is, payload)) return false;
 
     std::istringstream payload_stream(payload, std::ios::in | std::ios::binary);
 
-    std::uint64_t loaded_goal_id = 0;
     std::uint64_t tree_count = 0;
-    if (!read_value(payload_stream, loaded_goal_id) ||
-        !read_value(payload_stream, tree_count) ||
+    if (!read_value(payload_stream, tree_count) ||
         tree_count > ensemble_.max_size()) {
         return false;
     }
@@ -379,9 +373,8 @@ bool boost::read(std::istream& _is)
     if (payload_stream.peek() != std::char_traits<char>::eof()) return false;
 
     // Commit the complete model only after every tree has been loaded. If
-    // any earlier operation returned false, the old goal ID and tree vector
-    // remain untouched.
-    goal_id_ = loaded_goal_id;
+    // any earlier operation returned false, the old tree vector remains
+    // untouched.
     ensemble_ = std::move(loaded_trees);
     return true;
 }

@@ -16,6 +16,8 @@
 //      read-only reference data by learners and thinkers. It carries no
 //      learned parameters.
 //
+//    - `goal_id` identifies the target goal described by this configuration.
+//
 //    - `args` names, for each logical feature group in "y", the ordered
 //      sequence of "y" keys used to derive the target. It is stored purely
 //      as indices into the sorted "y" vector; the key strings themselves
@@ -171,6 +173,11 @@ struct configuration {
     // Indices into the sorted `y`. Empty if loading failed.
     args_space args;
 
+    // Identifier of the target goal described by this configuration. The
+    // learner reads it from the configuration; it is not duplicated in the
+    // serialized boost model.
+    std::uint64_t goal_id = 0;
+
 public:
 
     // ------------------------------------------------------------------------
@@ -229,14 +236,16 @@ public:
     //   {
     //     "x":    { "<key>": [non-negative integers, at least one], ... },
     //     "y":    { "<key>": [non-negative integers, at least one], ... },
-    //     "args": [ ["<key in y>", ...], ... ]
+    //     "args": [ ["<key in y>", ...], ... ],
+    //     "goal_id": <unsigned 64-bit integer>
     //   }
     //
     // Extra root-level keys are allowed and ignored.
     //
     // Validation rules:
     //
-    //   - The root is a JSON object containing "x", "y" and "args".
+    //   - The root is a JSON object containing "x", "y", "args", and
+    //     "goal_id".
     //   - "x" and "y" are non-empty JSON objects. Each value is a non-empty
     //     array of integers.
     //   - Integers must lie in [0, INT_MAX] and must not repeat within one
@@ -255,6 +264,7 @@ public:
     //     a key of "y" (a key of "x" is reported with a specific message),
     //     and a string must not repeat within one inner array (repeats
     //     across different inner arrays are allowed).
+    //   - "goal_id" is a non-negative integer representable by uint64_t.
     //   - "args" is stored as `args_space` holding indices into the sorted
     //     "y" vector, in the order written. (Its stored data is not used
     //     further by this class.)
