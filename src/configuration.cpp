@@ -614,7 +614,7 @@ configuration::configuration(std::istream& _is) {
             throw std::runtime_error("I/O error while reading JSON configuration.");
         }
 
-        // ---- Step 3: check the root object and required keys ----
+        // ---- Step 2: check the root object and required keys ----
         validate_root(root);
 
         // `at()` is safe here because `validate_root` proved the keys exist.
@@ -623,7 +623,7 @@ configuration::configuration(std::istream& _is) {
         const json& y_json = root.at("y");
         const json& args_json = root.at("args");
 
-        // ---- Step 4: build and validate "x" and "y" ----
+        // ---- Step 3: build and validate "x" and "y" ----
         //
         // Validate and populate `x` and `y` before `validate_args` maps `"y"`
         // keys into indices into the hash-sorted `y` vector. "x" has no size
@@ -631,10 +631,10 @@ configuration::configuration(std::istream& _is) {
         x = validate_integer_map(x_json, "x");
         y = validate_integer_map(y_json, "y", max_y_groups);
 
-        // ---- Step 5: "x" and "y" must not share keys ----
+        // ---- Step 4: "x" and "y" must not share keys ----
         validate_key_separation(x_json, y_json);
 
-        // ---- Step 6: build and validate "args" ----
+        // ---- Step 5: build and validate "args" ----
         // Needs the finished `y` (not `y_json`) to translate keys to indices.
         args = validate_args(args_json, x_json, y_json, y);
 
