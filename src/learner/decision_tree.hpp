@@ -220,6 +220,16 @@ struct decision_tree::learner {
     double samples_weight_ = 0.0;
     double correct_samples_weight_ = 0.0;
 
+    // Plain count of samples not represented by a leaf's common_elements set.
+    // add_leaf() updates this using:
+    //
+    //     branch.samples.size() - branch.common_elements.size()
+    //
+    // This counter is reset at the start of every learn() call and is reported
+    // as `misclassified_samples`. Unlike the two metrics above, it is not
+    // certainty-weighted and does not use learner sample weights.
+    std::size_t misclassified_samples_ = 0;
+
     // ------------------------------------------------------------------------
     // Hyper-parameters
     //
@@ -340,7 +350,8 @@ public:
 
     // Runs the main learning algorithm for the decision-tree model and writes
     // a report for the newly learned tree. The report is replaced with an
-    // object containing `nodes`, `leafs`, and `accuracy`.
+    // object containing `nodes`, `leafs`, `accuracy`, and
+    // `misclassified_samples`.
     // The tree is built in nodes_ and leafs_, which are then moved into the
     // returned object, so the learner holds no tree afterwards. Calling
     // learn() again starts from scratch; the hyper-parameters are kept.

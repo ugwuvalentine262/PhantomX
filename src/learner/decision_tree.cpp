@@ -245,6 +245,13 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
         });
     correct_samples_weight_ += correct_weight;
 
+    // common_elements contains the samples classified correctly by this leaf.
+    // Every sample in the branch that is not in that set contributes one to
+    // the tree-level misclassification count. This is intentionally a plain
+    // count, unlike the certainty-weighted accuracy components above.
+    misclassified_samples_ +=
+        _branch.samples.size() - _branch.common_elements.size();
+
     // Invalid or incomplete branches receive no prediction arguments and a
     // zero leaf weight. These defaults are also safe for an unscored branch.
     coordinates args;
@@ -618,6 +625,7 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
     _report["nodes"] = 0;
     _report["leafs"] = 0;
     _report["accuracy"] = 0.0;
+    _report["misclassified_samples"] = 0;
 
     // The root has no parent split, so a default (empty) split is used.
     split null_split;
@@ -635,6 +643,7 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
     node_idx_ = 0;
     samples_weight_ = 0.0;
     correct_samples_weight_ = 0.0;
+    misclassified_samples_ = 0;
 
     // The root branch holds all training samples. true_branch is false so
     // apply()/undo() leave the state untouched for the root.
@@ -658,6 +667,7 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
     _report["accuracy"] = samples_weight_ > 0.0
         ? correct_samples_weight_ / samples_weight_
         : 0.0;
+    _report["misclassified_samples"] = misclassified_samples_;
     return tree;
 }
 
