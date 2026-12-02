@@ -37,8 +37,10 @@
 //  HYPERPARAMETERS
 //  ---------------
 //  "Hyperparameters" are the tuning knobs of the learning algorithm. The
-//  runtime JSON must contain an object called "hyperparameters" holding ALL
-//  six keys below. Each value is either a number or the string "default":
+//  A training run must contain an object called "hyperparameters" holding ALL
+//  six keys below. Test-only offline runs may omit this object because they
+//  load an existing model instead of training one. Each value is either a
+//  number or the string "default":
 //
 //      "hyperparameters": {
 //          "max_features":      number | "default",   (whole number)
@@ -67,10 +69,10 @@
 //                         trained, or, when there is no trainset, the model
 //                         LOADED from the "model" file).
 //
-//  Afterwards one JSON "report" is produced. Besides whatever the learner put
-//  into it, the report receives three test fields: tests_accuracy,
-//  tests_size and tests_misclassified. They are JSON null when there was no
-//  testset, which is how "not tested" is told apart from "tested, got zero".
+//  Afterwards one JSON "report" is produced with exactly two top-level fields:
+//  "training" and "testing". The training section comes from boost::learner;
+//  the testing section contains dataset_size, accuracy and
+//  misclassified_samples, or null values when no testset was supplied.
 //  The report is printed to std::cout, unless the runtime JSON has a "report"
 //  field holding a file name, in which case it is written to that file.
 //
@@ -719,22 +721,6 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
             return false;
         }
 
-        // The hyperparameters object is required in BOTH modes.
-        if (!root.contains("hyperparameters") || !root.at("hyperparameters").is_object()) {
-            error = "'hyperparameters' must be an object";
-            return false;
-        }
-        const json& values = root.at("hyperparameters");
-        hyperparameters& parameters = result.parameters;
-        if (!read_integer_hyperparameter(values, "max_features", parameters.max_features, error) ||
-            !read_integer_hyperparameter(values, "min_samples_leaf", parameters.min_samples_leaf, error) ||
-            !read_integer_hyperparameter(values, "min_samples_split", parameters.min_samples_split, error) ||
-            !read_real_hyperparameter(values, "growth_rate", parameters.growth_rate, error) ||
-            !read_integer_hyperparameter(values, "max_population", parameters.max_population, error) ||
-            !read_real_hyperparameter(values, "min_accuracy", parameters.min_accuracy, error)) {
-            return false;
-        }
-
         // The optional log file is allowed in both modes.
         if (!read_optional_string(root, "log", result.log_file, error)) {
             return false;
@@ -756,6 +742,27 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
                 error = "offline configuration requires 'trainset' or 'testset'";
                 return false;
             }
+
+            // Hyperparameters are needed only when this invocation will train
+            // a model. Test-only mode loads an existing model and therefore
+            // must not require an otherwise unused hyperparameters object.
+            if (result.trainset_file) {
+                if (!root.contains("hyperparameters") ||
+                    !root.at("hyperparameters").is_object()) {
+                    error = "'hyperparameters' must be an object when 'trainset' is supplied";
+                    return false;
+                }
+                const json& values = root.at("hyperparameters");
+                hyperparameters& parameters = result.parameters;
+                if (!read_integer_hyperparameter(values, "max_features", parameters.max_features, error) ||
+                    !read_integer_hyperparameter(values, "min_samples_leaf", parameters.min_samples_leaf, error) ||
+                    !read_integer_hyperparameter(values, "min_samples_split", parameters.min_samples_split, error) ||
+                    !read_real_hyperparameter(values, "growth_rate", parameters.growth_rate, error) ||
+                    !read_integer_hyperparameter(values, "max_population", parameters.max_population, error) ||
+                    !read_real_hyperparameter(values, "min_accuracy", parameters.min_accuracy, error)) {
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -776,6 +783,24 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
         const json& subjects = root.at("subjects");
         const json& retry = root.at("retry");
         const json& limits = root.at("limits");
+
+        // Online mode trains every accepted dataset, so all six
+        // hyperparameters remain required here.
+        if (!root.contains("hyperparameters") ||
+            !root.at("hyperparameters").is_object()) {
+            error = "'hyperparameters' must be an object";
+            return false;
+        }
+        const json& values = root.at("hyperparameters");
+        hyperparameters& parameters = result.parameters;
+        if (!read_integer_hyperparameter(values, "max_features", parameters.max_features, error) ||
+            !read_integer_hyperparameter(values, "min_samples_leaf", parameters.min_samples_leaf, error) ||
+            !read_integer_hyperparameter(values, "min_samples_split", parameters.min_samples_split, error) ||
+            !read_real_hyperparameter(values, "growth_rate", parameters.growth_rate, error) ||
+            !read_integer_hyperparameter(values, "max_population", parameters.max_population, error) ||
+            !read_real_hyperparameter(values, "min_accuracy", parameters.min_accuracy, error)) {
+            return false;
+        }
 
         std::string address;
         std::uint64_t port = 0;
@@ -974,43 +999,41 @@ bool read_model_file(const std::string& path, boost& model) {
 //  The JSON report
 // ----------------------------------------------------------------------------
 
-// Makes sure the report is a JSON OBJECT (a set of "name": value pairs), which
-// is what we need in order to add the test fields later.
-//
-// The learner fills the report in its own way. If it left the report empty
-// (null) we start a fresh object. If it produced something that is not an
-// object (for example an array of per-stage entries) that data is not thrown
-// away: it is stored inside a new object under the name "training".
-void ensure_report_object(json& report) {
-    // Already an object: nothing to do (so calling this twice is harmless).
-    if (report.is_object()) {
-        return;
-    }
-
-    // Build a new object, keeping whatever the learner produced.
-    json wrapped = json::object();
-    if (!report.is_null()) {
-        wrapped["training"] = std::move(report);
-    }
-    report = std::move(wrapped);
+// Ensures the report has the two and only two sections shared by training and
+// testing. boost::learner creates this shape for training runs; the test-only
+// offline path creates it here because no learner is called in that case.
+void ensure_report_shape(json& report) {
+    // Preserve only the two contractually supported sections. This prevents a
+    // future learner implementation from accidentally leaking additional
+    // top-level fields into the public report format.
+    json training = report.is_object() && report.contains("training")
+        ? std::move(report["training"])
+        : json(nullptr);
+    json testing = report.is_object() && report.contains("testing")
+        ? std::move(report["testing"])
+        : json(nullptr);
+    report = json::object();
+    report["training"] = std::move(training);
+    report["testing"] = std::move(testing);
 }
 
-// Adds the three test fields to the report.
+// Populates the testing section with its three stable fields.
 //
 // `evaluation` is a pointer to the result of testing, or a null pointer when
 // there was no testset. JSON null (rather than 0) is written in that case so
 // "not tested" can be told apart from "tested and got 0".
 void update_test_report(json& report, const boost::eval* evaluation,
                         std::size_t testset_size) {
-    ensure_report_object(report);
+    ensure_report_shape(report);
+    report["testing"] = json::object();
     if (evaluation == nullptr) {
-        report["tests_accuracy"] = nullptr;
-        report["tests_size"] = nullptr;
-        report["tests_misclassified"] = nullptr;
+        report["testing"]["dataset_size"] = nullptr;
+        report["testing"]["accuracy"] = nullptr;
+        report["testing"]["misclassified_samples"] = nullptr;
     } else {
-        report["tests_accuracy"] = evaluation->accuracy;
-        report["tests_size"] = testset_size;
-        report["tests_misclassified"] = evaluation->misclassified.size();
+        report["testing"]["dataset_size"] = testset_size;
+        report["testing"]["accuracy"] = evaluation->accuracy;
+        report["testing"]["misclassified_samples"] = evaluation->misclassified.size();
     }
 }
 
@@ -1038,8 +1061,9 @@ bool emit_report(const json& report, const std::optional<std::string>& path) {
 // ----------------------------------------------------------------------------
 
 // Creates one learner, configures it, runs it, and stores the resulting model.
-// `report` receives the learner's own training report (always as a JSON
-// object afterwards, see ensure_report_object).
+// `report` receives the learner's two-section report. The learner populates
+// `training`; this function leaves `testing` for the offline orchestration
+// layer, or leaves it null for online use.
 //
 // Returns false (after logging why) when the hyperparameters were rejected or
 // the learner produced an empty model. The slow part is the single call to
@@ -1058,18 +1082,21 @@ bool train_model(const dataset& samples, const config& configuration,
         return false;
     }
 
-    // The slow step. `report` is passed exactly as it is (still null) because
-    // the learner decides what shape its report has.
+    // The slow step. boost::learner constructs the complete report shape and
+    // fills the training section, including the resolved hyperparameter values.
     model = learner.learn(report);
 
-    // From here on the report is guaranteed to be a JSON object.
-    ensure_report_object(report);
+    // Keep the top-level contract explicit even if the learner implementation
+    // is replaced or returns an unexpected value.
+    ensure_report_shape(report);
 
     // A population of 0 means the learner found nothing worth keeping. We only
     // judge when the learner actually reported a numeric "population"; when it
     // did not, we cannot tell and carry on.
-    if (report.contains("population") && report.at("population").is_number() &&
-        report.at("population").get<double>() == 0.0) {
+    if (report["training"].is_object() &&
+        report["training"].contains("population") &&
+        report["training"]["population"].is_number() &&
+        report["training"]["population"].get<double>() == 0.0) {
         std::cerr << "learner produced an empty model\n";
         return false;
     }
@@ -1121,13 +1148,14 @@ int run_offline(const runtime_config& settings) {
             return 1;
         }
     } else {
-        // No trainset: the model must already exist on disk. Start with an
-        // empty report because no learner has run.
+        // No trainset: the model must already exist on disk. There is no
+        // training report because no learner has run, but the top-level report
+        // still has the same two sections as a training run.
         std::clog << "no trainset supplied; loading model from " << settings.model_file << '\n';
         if (!read_model_file(settings.model_file, model)) {
             return 1;
         }
-        report = json::object();
+        report = json{{"training", nullptr}, {"testing", nullptr}};
     }
 
     if (testset) {
@@ -1138,7 +1166,7 @@ int run_offline(const runtime_config& settings) {
                   << evaluation.accuracy << ", misclassified="
                   << evaluation.misclassified.size() << '\n';
     } else {
-        // No testset: the three test fields become null.
+        // No testset: the testing section remains present with null fields.
         update_test_report(report, nullptr, 0);
     }
 

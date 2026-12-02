@@ -194,15 +194,23 @@ public:
     // The dataset and feature configuration are taken from the members
     // initialized by the constructor.
     //
-    // `_report` is replaced with a JSON object containing:
+    // `_report` is replaced with a JSON object containing exactly two fields:
     //
     //   {
-    //     "trainset_size": <number of samples in the training dataset>,
-    //     "population": <number of trees in the returned ensemble>,
-    //     "accuracy": [<ensemble accuracy after each tree>],
-    //     "decision_tree_reports": [
-    //       {"nodes": ..., "leafs": ..., "accuracy": ..., ...}, ...
-    //     ]
+    //     "training": {
+    //       "dataset_size": <number of training samples>,
+    //       "hyperparameter": {
+    //         "max_features": ..., "min_samples_leaf": ...,
+    //         "min_samples_split": ..., "growth_rate": ...,
+    //         "max_population": ..., "min_accuracy": ...
+    //       },
+    //       "population": <number of trees>,
+    //       "accuracy": [<ensemble accuracy after each tree>],
+    //       "decision_tree_reports": [
+    //         {"nodes": ..., "leafs": ..., "accuracy": ..., ...}, ...
+    //       ]
+    //     },
+    //     "testing": null
     //   }
     //
     // The accuracy array and decision_tree_reports array have one entry per
@@ -214,8 +222,9 @@ public:
     //
     // The complete weight vector is normalized after those updates.
     // Invalid or empty training inputs return an empty boost model and a
-    // report whose trainset_size reflects dataset_.size(), whose population
-    // is zero, and whose arrays are empty.
+    // report whose training.dataset_size reflects dataset_.size(), whose
+    // training.population is zero, whose training arrays are empty, and whose
+    // testing field is null until the caller performs testing.
     boost learn(nlohmann::json& _report);
 };
 

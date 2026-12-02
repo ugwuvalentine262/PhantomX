@@ -93,9 +93,36 @@ provided sample configuration:
 
 When a `trainset` is configured, the learner trains a model and writes it to
 the configured `model` path. When a `testset` is configured, it evaluates the
-model and adds test accuracy, test size, and misclassification count to the
-report. The report is written to the configured report path or printed to
-standard output.
+model. Reports always contain exactly two top-level fields, `training` and
+`testing`:
+
+```json
+{
+  "training": {
+    "dataset_size": 6,
+    "hyperparameter": {
+      "max_features": -1,
+      "min_samples_leaf": -1,
+      "min_samples_split": -1,
+      "growth_rate": 2.5,
+      "max_population": 20,
+      "min_accuracy": 0.5
+    },
+    "population": 20,
+    "accuracy": [],
+    "decision_tree_reports": []
+  },
+  "testing": {
+    "dataset_size": 6,
+    "accuracy": 0.0,
+    "misclassified_samples": 6
+  }
+}
+```
+
+The `training` field is `null` for test-only runs, and the fields inside
+`testing` are `null` when no testset is configured. The report is written to
+the configured report path or printed to standard output.
 
 ### Online mode
 
@@ -197,8 +224,10 @@ the key out is an error, not a request for the default.
 
 ### Learner hyperparameters
 
-The learner (both modes) requires a `hyperparameters` object holding all six
-keys. Each value is either a number or the string `"default"`. With `"default"`
+The learner requires a `hyperparameters` object holding all six keys whenever
+it will train a model: always in online mode, and in offline mode when
+`trainset` is supplied. Offline test-only runs may omit the object. Each value
+is either a number or the string `"default"`. With `"default"`
 the learner does not touch that setting and keeps the value built into
 `boost::learner`.
 

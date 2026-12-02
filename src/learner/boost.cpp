@@ -190,16 +190,29 @@ float boost::learner::get_min_accuracy() const
 // decision tree is trained using the current sample-weight distribution. Once
 // that tree has been added, the complete ensemble is evaluated. Misclassified
 // samples then receive new weights before the next tree is trained. The report
-// also records the size of the dataset used as the training set.
+// contains exactly two top-level fields: `training` is populated here, while
+// `testing` is populated by the command-line learner after training finishes.
 boost boost::learner::learn(nlohmann::json& _report)
 {
-    // Always return a predictable report shape, including when validation
-    // below rejects the dataset or configuration.
+    // Always return the complete two-section report shape, including when
+    // validation below rejects the dataset or configuration. The boost learner
+    // owns the training section; the command-line orchestration layer later
+    // fills the testing section without adding any third top-level field.
     _report = nlohmann::json::object();
-    _report["trainset_size"] = dataset_.size();
-    _report["population"] = 0;
-    _report["accuracy"] = nlohmann::json::array();
-    _report["decision_tree_reports"] = nlohmann::json::array();
+    _report["training"] = nlohmann::json::object();
+    _report["training"]["dataset_size"] = dataset_.size();
+    _report["training"]["hyperparameter"] = {
+        {"max_features", get_max_features()},
+        {"min_samples_leaf", get_min_samples_leaf()},
+        {"min_samples_split", get_min_samples_split()},
+        {"growth_rate", get_growth_rate()},
+        {"max_population", get_max_population()},
+        {"min_accuracy", get_min_accuracy()}
+    };
+    _report["training"]["population"] = 0;
+    _report["training"]["accuracy"] = nlohmann::json::array();
+    _report["training"]["decision_tree_reports"] = nlohmann::json::array();
+    _report["testing"] = nullptr;
 
     // Invalid dataset or configuration?
     if (!static_cast<bool>(dataset_) ||
@@ -241,9 +254,9 @@ boost boost::learner::learn(nlohmann::json& _report)
         accuracy = evaluation.accuracy;
         ++population;
 
-        _report["accuracy"].push_back(accuracy);
-        _report["decision_tree_reports"].push_back(std::move(tree_report));
-        _report["population"] = population;
+        _report["training"]["accuracy"].push_back(accuracy);
+        _report["training"]["decision_tree_reports"].push_back(std::move(tree_report));
+        _report["training"]["population"] = population;
 
         // Reweight only samples returned by evaluate() as misclassified.
         // For each such sample, multiply its current weight by:
