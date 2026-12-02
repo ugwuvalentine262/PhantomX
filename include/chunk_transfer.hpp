@@ -58,8 +58,8 @@
 //
 //  HOW TO USE IT
 //  -------------
-//    Sending:    natsStatus s = phantomx_chunks::publish(connection, subject, bytes);
-//    Receiving:  keep a phantomx_chunks::receiver next to the subscription and,
+//    Sending:    natsStatus s = PhantomX::Chunks::publish(connection, subject, bytes);
+//    Receiving:  keep a PhantomX::Chunks::receiver next to the subscription and,
 //                inside the NATS callback, call
 //                    auto whole = receiver.add(natsMsg_GetData(msg),
 //                                              natsMsg_GetDataLength(msg));
@@ -90,7 +90,7 @@
 #include <string>     // std::string (used as a plain byte buffer)
 #include <utility>    // std::move
 
-namespace phantomx_chunks {
+namespace PhantomX::Chunks {
 
 // ---------------------------------------------------------------------------
 //  The chunk header
@@ -327,6 +327,6 @@ private:
     std::map<std::uint64_t, transfer> open_;   // transfer_id -> partial payload
 };
 
-}  // namespace phantomx_chunks
+}  // namespace PhantomX::Chunks
 
 #endif  // PHANTOMX_CHUNK_TRANSFER_HPP
