@@ -9,6 +9,16 @@
     "output": "phantomx.predictions",
     "shutdown": "phantomx.shutdown"
   },
+  "retry": {
+    "delay_ms": 1000,
+    "attempts": 5
+  },
+  "limits": {
+    "max_model_bytes": "default",
+    "max_input_bytes": "default",
+    "model_pending_bytes": "default",
+    "input_pending_bytes": "default"
+  },
   "model": null,
   "log": null
 }

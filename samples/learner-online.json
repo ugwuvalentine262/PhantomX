@@ -13,6 +13,11 @@
     "delay_ms": 1000,
     "attempts": 5
   },
+  "limits": {
+    "max_dataset_bytes": "default",
+    "max_model_bytes": "default",
+    "dataset_pending_bytes": "default"
+  },
   "hyperparameters": {
     "max_features": "default",
     "min_samples_leaf": "default",
