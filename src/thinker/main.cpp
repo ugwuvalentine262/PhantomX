@@ -11,7 +11,9 @@
 //  subject as a mailbox name. This program never talks to other programs
 //  directly; it only reads from and writes to subjects.)
 //
-//  The process has no runtime defaults. It requires exactly one JSON file:
+//  The process has no hidden runtime defaults. It requires exactly one JSON
+//  file, and every value in it must be written out (the four size limits may
+//  be the word "default", which explicitly selects a built-in value):
 //
 //      PhantomX-thinker runtime-config.json
 //
@@ -25,14 +27,60 @@
 //          "output": "phantomx.predictions",
 //          "shutdown": "phantomx.shutdown"
 //        },
+//        "limits": {
+//          "max_model_bytes": "default",
+//          "max_input_bytes": 67108864,
+//          "model_pending_bytes": "default",
+//          "input_pending_bytes": "default"
+//        },
 //        "model": "/path/to/startup-model.bin",
 //        "log": "/path/to/phantomx-thinker.log"
 //      }
 //
-//  REQUIRED values (six): nats.address, nats.port, subjects.input,
-//  subjects.model, subjects.output and subjects.shutdown. The address and port
-//  form the NATS URL `nats://address:port`; subjects are used exactly as
-//  supplied.
+//  REQUIRED values (ten): nats.address, nats.port, subjects.input,
+//  subjects.model, subjects.output, subjects.shutdown, limits.max_model_bytes,
+//  limits.max_input_bytes, limits.model_pending_bytes and
+//  limits.input_pending_bytes. The address and port form the NATS URL
+//  `nats://address:port`; subjects are used exactly as supplied.
+//
+//  THE "limits" OBJECT (all four members are required)
+//  ---------------------------------------------------
+//  The four members are sizes in BYTES that control how big the chunked
+//  payloads (see CHUNKED TRANSFERS below) may be and how much data NATS may
+//  queue for us. Each member is EITHER a whole number of bytes (1 or more)
+//  OR the string "default", which selects this program's built-in value
+//  (listed below). A missing member, null, zero, a negative or fractional
+//  number, a number that is too large, or any other string makes the program
+//  stop at startup with exit status 1 and an explanation.
+//
+//    "max_model_bytes"      Largest model payload accepted. A model transfer
+//                           announcing more than this is refused, which also
+//                           protects us from corrupt chunk headers.
+//                           Built-in default: 1073741824 (1 GiB).
+//
+//    "max_input_bytes"      Largest input payload accepted, with the same
+//                           protective effect.
+//                           Built-in default: 67108864 (64 MiB).
+//
+//    "model_pending_bytes"  How many bytes NATS may hold in the queue of the
+//                           MODEL subscription while our callback is still
+//                           busy with earlier messages. When the queue is
+//                           full NATS silently drops new messages ("slow
+//                           consumer"), and a dropped chunk ruins the whole
+//                           transfer. A big transfer is a burst of many
+//                           chunks, so this should be comfortably larger than
+//                           the burst the sender can produce before our
+//                           callback catches up. NATS takes this value as a
+//                           plain `int`, so it can be at most 2147483647.
+//                           Built-in default: 1073741824 (1 GiB).
+//
+//    "input_pending_bytes"  The same queue limit for the INPUT subscription
+//                           (same maximum).
+//                           Built-in default: 134217728 (128 MiB).
+//
+//  "default" always means the built-in value of THIS program, not the default
+//  of the NATS library. A higher pending limit can use more memory (the queue
+//  only fills when the callback falls behind), so lower it if memory is tight.
 //
 //  OPTIONAL values (both live directly at the JSON root, next to "nats" and
 //  "subjects"). Leaving one out, or writing it as null, simply switches the
@@ -52,10 +100,49 @@
 //             opened, a warning is printed on the normal error stream and the
 //             service carries on, still writing to the console.
 //
+//  Chunked transfers (how payloads travel)
+//  ---------------------------------------
+//
+//  A NATS server refuses any single message bigger than its max_payload
+//  (1 MB unless the server was configured otherwise), and models, input
+//  samples and prediction lists can be bigger than that. So the model, input
+//  and output subjects do NOT carry a payload in one message. Instead:
+//
+//    * the sender cuts the payload into numbered CHUNKS and publishes every
+//      chunk as its own NATS message, each starting with a small header;
+//    * the receiver collects the chunks, checks them (order, size, CRC-32
+//      checksum) and glues them back into the original payload.
+//
+//  The header layout, the sender (PhantomX::Chunks::publish) and the receiver
+//  (PhantomX::Chunks::receiver) all live in <chunk_transfer.hpp>; read the
+//  comment at the top of that file for the exact byte layout.
+//
+//  What this means for everyone who talks to this service:
+//
+//    * Whoever publishes on subjects.model or subjects.input, and whoever
+//      reads subjects.output, MUST use the same chunk framing, even for a
+//      tiny payload (which is simply a transfer of one chunk).
+//    * The shutdown subject is NOT chunked; any message stops the service.
+//    * In the descriptions below, "payload" means the REASSEMBLED bytes, not
+//      one NATS message.
+//    * An incomplete, out-of-order or corrupted transfer is logged and
+//      dropped as a whole. Plain NATS never redelivers, so the sender has to
+//      send the payload again.
+//    * Exactly ONE program publishes on each of these subjects (the model
+//      subject has one publisher, the input subject has one publisher, and
+//      this service is the only publisher on the output subject). Therefore
+//      the receivers only ever track ONE transfer at a time: if the first
+//      chunk of a new transfer arrives while an older one is unfinished, the
+//      unfinished one is abandoned (the newer transfer wins) and a line is
+//      written to the log.
+//    * A transfer announcing more than limits.max_model_bytes (model) or
+//      limits.max_input_bytes (input) is refused, so a corrupt header cannot
+//      make the service allocate absurd amounts of memory.
+//
 //  Messages the service RECEIVES
 //  -----------------------------
 //
-//  * Model messages (subjects.model) have this exact layout:
+//  * Model payloads (subjects.model) have this exact layout:
 //
 //        [JSON configuration][serialized boost model]
 //
@@ -63,19 +150,19 @@
 //    stream positioned at the first byte of the serialized boost model. The
 //    optional "model" file in the runtime configuration has this same layout.
 //
-//  * Input messages (subjects.input) contain:
+//  * Input payloads (subjects.input) contain:
 //
 //        uint64_t count
 //        int32_t  indexes[count]
 //
-//  * Shutdown messages (subjects.shutdown) may have any payload, even an
-//    empty one. Receiving one is the ONLY way to stop the service with exit
+//  * Shutdown messages (subjects.shutdown) are plain, unchunked NATS messages
+//    that may have any body, even an empty one. Receiving one is the ONLY way to stop the service with exit
 //    status 0.
 //
 //  Messages the service SENDS
 //  --------------------------
 //
-//  * Output messages (subjects.output) contain:
+//  * Output payloads (subjects.output) contain:
 //
 //        uint64_t count
 //        repeated count times: uint64_t label.args[8], double weight
@@ -102,7 +189,8 @@
 //     in a queue; they are NOT answered and NOT thrown away. They are answered
 //     later, as soon as a model has been loaded successfully.
 //
-//  6. Every message on the model subject (a "model signal") triggers a load.
+//  6. Every COMPLETE model payload on the model subject (a "model signal")
+//     triggers a load. (Half-received transfers do not count as a signal.)
 //     Models can be replaced any number of times while the service runs. The
 //     moment a model signal is taken, the old model is dropped (a model from
 //     the startup file included), so no input is ever answered by a model that
@@ -135,7 +223,9 @@
 //  --------------------------------------------------
 //
 //  The NATS library calls our "callback" functions on ITS OWN background
-//  threads whenever a message arrives. (A callback is a function we hand to a
+//  threads whenever a message arrives. The callbacks of the model and input
+//  subjects also do the chunk reassembly, so the main thread only ever sees
+//  complete payloads. (A callback is a function we hand to a
 //  library so that the library can call us back later.) The main thread does
 //  the real work (loading models, predicting). The two sides never touch each
 //  other's data directly. Instead they meet in one object, `shared_state`,
@@ -158,6 +248,7 @@
 #include <deque>               // std::deque (queue we can pop from the front)
 #include <fstream>             // std::ifstream (reading files)
 #include <iostream>            // std::cerr and std::clog (error/log streams)
+#include <limits>              // std::numeric_limits (largest int / 64-bit number)
 #include <memory>              // std::unique_ptr, std::make_unique
 #include <mutex>               // std::mutex, std::lock_guard, std::unique_lock
 #include <optional>            // std::optional ("a value that may be absent")
@@ -167,6 +258,10 @@
 #include <vector>              // std::vector
 
 #include <nlohmann/json.hpp>   // JSON parsing library
+
+#include <chunk_transfer.hpp>  // PhantomX::Chunks::publish / ::receiver: splitting big payloads
+                               // into NATS-sized chunks and reassembling them (see the big
+                               // comment at the top of that header for the wire format)
 
 #include <boost.hpp>           // the boosting MODEL: the class we read a serialized model into and predict with
                                // (<angle brackets> = searched for on the compiler's include paths)
@@ -189,6 +284,15 @@ using PhantomX::indexes;          // the sorted feature-index vector type
 //  Runtime configuration (the JSON file given on the command line)
 // ----------------------------------------------------------------------------
 
+// Built-in default values for the four members of the "limits" object. A
+// member written as the string "default" in the runtime JSON receives the
+// matching value below. (See the "limits" description at the top of this file
+// for what each number controls.)
+constexpr std::uint64_t kDefaultMaxModelBytes = std::uint64_t{1} << 30;   // 1 GiB
+constexpr std::uint64_t kDefaultMaxInputBytes = std::uint64_t{64} << 20;  // 64 MiB
+constexpr std::uint64_t kDefaultModelPendingBytes = std::uint64_t{1} << 30;    // 1 GiB
+constexpr std::uint64_t kDefaultInputPendingBytes = std::uint64_t{128} << 20;  // 128 MiB
+
 // Plain bundle of the validated values read from the runtime JSON file.
 struct runtime_config {
     std::string url;               // "nats://address:port"
@@ -196,6 +300,13 @@ struct runtime_config {
     std::string model_subject;     // where model messages arrive
     std::string output_subject;    // where predictions are published
     std::string shutdown_subject;  // where the stop signal arrives
+
+    // The "limits" object, already resolved: a "default" in the JSON has been
+    // replaced by the built-in value, so these always hold real byte counts.
+    std::uint64_t max_model_bytes = 0;   // largest model payload accepted
+    std::uint64_t max_input_bytes = 0;   // largest input payload accepted
+    int model_pending_bytes = 0;         // NATS queue limit, model subscription
+    int input_pending_bytes = 0;         // NATS queue limit, input subscription
 
     // std::optional<T> holds either a T or "nothing". An empty optional means
     // the JSON did not ask for that feature (field absent or null).
@@ -232,6 +343,55 @@ bool read_optional_path(const json& root, const char* name,
     // Good value: remember the path.
     result = value.get<std::string>();
     return true;
+}
+
+// Reads one REQUIRED size limit (in bytes) from the "limits" object.
+//
+//   * the string "default"  -> `result` receives `default_value`, the built-in
+//                              value of this program.
+//   * a whole number >= 1   -> `result` receives it, but only if it is not
+//                              bigger than `largest`.
+//   * anything else (missing key, null, zero, negative, fractional, another
+//     string, ...)          -> false and an explanation in `error`.
+//
+// `largest` exists because NATS takes the pending-bytes limits as a plain
+// `int`: a bigger number would silently wrap around into a different one.
+//
+// nlohmann's `is_number_unsigned()` is true for every non-negative whole
+// number written in the JSON, so negative numbers (and 1.5 or 1e3) fall
+// through to the final error instead of being converted.
+bool read_limit(const json& limits, const char* name, std::uint64_t default_value,
+                std::uint64_t largest, std::uint64_t& result, std::string& error) {
+    const std::string full_name = std::string("limits.") + name;
+
+    // The member must exist: there is no silent fallback for a missing one.
+    if (!limits.contains(name)) {
+        error = "runtime configuration member '" + full_name +
+                "' is missing (write a size in bytes or \"default\")";
+        return false;
+    }
+    const json& value = limits.at(name);
+
+    if (value.is_string()) {
+        // The only string allowed is exactly "default".
+        if (value.get<std::string>() == "default") {
+            result = default_value;
+            return true;
+        }
+    } else if (value.is_number_unsigned()) {
+        const std::uint64_t bytes = value.get<std::uint64_t>();
+        if (bytes >= 1 && bytes <= largest) {
+            result = bytes;
+            return true;
+        }
+        error = "runtime configuration member '" + full_name +
+                "' must be between 1 and " + std::to_string(largest) + " bytes";
+        return false;
+    }
+
+    error = "runtime configuration member '" + full_name +
+            "' must be a whole number of bytes (1 or more) or the string \"default\"";
+    return false;
 }
 
 // Reads and validates the executable's required runtime JSON file. This does
@@ -313,6 +473,36 @@ bool read_runtime_config(const std::string& path,
             error = "NATS subjects must not be empty";
             return false;
         }
+
+        // The "limits" object is REQUIRED, and so is each of its four
+        // members (each is a byte count or the string "default").
+        if (!root.contains("limits") || !root.at("limits").is_object()) {
+            error = "runtime configuration must contain an object member 'limits'";
+            return false;
+        }
+        const json& limits = root.at("limits");
+
+        // Largest value an `int` can hold: the NATS library takes the
+        // pending-bytes limits as an int. The two payload limits have no such
+        // restriction, so they may be as large as a 64-bit number.
+        constexpr std::uint64_t largest_int = std::numeric_limits<int>::max();
+        constexpr std::uint64_t largest_size = std::numeric_limits<std::uint64_t>::max();
+
+        std::uint64_t model_pending = 0;
+        std::uint64_t input_pending = 0;
+        if (!read_limit(limits, "max_model_bytes", kDefaultMaxModelBytes, largest_size,
+                        result.max_model_bytes, error) ||
+            !read_limit(limits, "max_input_bytes", kDefaultMaxInputBytes, largest_size,
+                        result.max_input_bytes, error) ||
+            !read_limit(limits, "model_pending_bytes", kDefaultModelPendingBytes, largest_int,
+                        model_pending, error) ||
+            !read_limit(limits, "input_pending_bytes", kDefaultInputPendingBytes, largest_int,
+                        input_pending, error)) {
+            return false;
+        }
+        // Safe: both values were checked to be at most the largest int.
+        result.model_pending_bytes = static_cast<int>(model_pending);
+        result.input_pending_bytes = static_cast<int>(input_pending);
 
         // The two optional root members. Note the names: "model" here is the
         // root-level startup file, not subjects.model (the NATS subject).
@@ -665,27 +855,59 @@ private:
 //  NATS callbacks (run on NATS library threads, so they must stay tiny)
 // ----------------------------------------------------------------------------
 
-// Copies a NATS message body into an std::string we own. The message itself
-// belongs to the NATS library and is destroyed by the callbacks below.
-std::string copy_payload(natsMsg* message) {
-    const char* data = natsMsg_GetData(message);
-    const int length = natsMsg_GetDataLength(message);
-    // An empty body gives an empty string.
-    if (data == nullptr || length <= 0) return {};
-    return std::string(data, static_cast<std::size_t>(length));
-}
+// How many unfinished transfers a receiver tracks at once. Each chunked
+// subject has exactly ONE publisher, which sends one transfer after another,
+// so one is enough. When a new transfer starts while the previous one is
+// still unfinished (say the publisher crashed halfway and restarted), the old
+// one is abandoned. Raise this number only if a second program ever starts
+// publishing on the same subject.
+constexpr std::size_t kMaxOpenTransfers = 1;
+
+// Everything a chunked subject's callback needs: where to deliver finished
+// payloads (`state`) and the receiver that glues chunks together. The receiver
+// is only ever touched by that subscription's callback, which NATS runs on one
+// thread at a time, so it needs no mutex.
+struct chunk_inbox {
+    shared_state* state;
+    PhantomX::Chunks::receiver chunks;
+
+    chunk_inbox(shared_state& shared, std::uint64_t max_payload_bytes)
+        : state(&shared), chunks(max_payload_bytes, kMaxOpenTransfers) {}
+};
 
 // Called by NATS for every message on the model subject. `closure` is the
-// pointer we handed to NATS when subscribing: it is our shared_state. The
+// pointer we handed to NATS when subscribing: here it is our chunk_inbox. The
 // unnamed parameters (connection, subscription) are ones we do not need.
+//
+// Each message is ONE CHUNK of a model payload. Only when the last chunk has
+// arrived and the checksum matches does the callback hand the whole payload to
+// the main thread (a "model signal"); until then nothing happens.
 void on_model_message(natsConnection*, natsSubscription*, natsMsg* message, void* closure) {
-    static_cast<shared_state*>(closure)->post_model(copy_payload(message));
+    auto* inbox = static_cast<chunk_inbox*>(closure);
+    // An exception must never escape into the NATS C library's thread (that
+    // would terminate the whole program), so everything is caught here.
+    try {
+        auto whole = inbox->chunks.add(natsMsg_GetData(message),
+                                       natsMsg_GetDataLength(message));
+        if (whole) inbox->state->post_model(std::move(*whole));
+    } catch (const std::exception& exception) {
+        std::cerr << "model chunk handling failed: " << exception.what() << '\n';
+    }
     natsMsg_Destroy(message);  // we own the message now; free it when done
 }
 
-// Called by NATS for every message on the input subject.
+// Called by NATS for every message on the input subject. Same idea as the
+// model callback: one message is one chunk; a finished payload is queued as
+// one input sample.
 void on_input_message(natsConnection*, natsSubscription*, natsMsg* message, void* closure) {
-    static_cast<shared_state*>(closure)->post_input(copy_payload(message));
+    auto* inbox = static_cast<chunk_inbox*>(closure);
+    try {
+        auto whole = inbox->chunks.add(natsMsg_GetData(message),
+                                       natsMsg_GetDataLength(message));
+        if (whole) inbox->state->post_input(std::move(*whole));
+    } catch (const std::exception& exception) {
+        std::cerr << "input chunk handling failed: " << exception.what() << '\n';
+    }
     natsMsg_Destroy(message);
 }
 
@@ -733,12 +955,22 @@ struct nats_resources {
 
 // Creates one callback subscription: "call `handler` for every message on
 // `subject`". Returns false (after printing why) on failure.
+//
+//   closure       any pointer; NATS hands it back to `handler` on every call
+//                 (the model/input subjects pass their chunk_inbox, the
+//                 shutdown subject passes the shared_state).
+//   pending_bytes how many bytes NATS may queue for this subscription before
+//                 dropping messages. 0 keeps the library default; a positive
+//                 value raises the byte limit and removes the message-count
+//                 limit (-1 means "unlimited" to NATS).
 bool subscribe(natsConnection* connection, natsSubscription*& subscription,
                const std::string& subject, natsMsgHandler handler,
-               shared_state& state, const char* what) {
-    // `&state` becomes the `closure` argument the callback receives later.
-    const natsStatus status = natsConnection_Subscribe(
-        &subscription, connection, subject.c_str(), handler, &state);
+               void* closure, int pending_bytes, const char* what) {
+    natsStatus status = natsConnection_Subscribe(
+        &subscription, connection, subject.c_str(), handler, closure);
+    if (status == NATS_OK && pending_bytes > 0) {
+        status = natsSubscription_SetPendingLimits(subscription, -1, pending_bytes);
+    }
     if (status != NATS_OK) {
         std::cerr << what << " subscription failed: " << natsStatus_GetText(status) << '\n';
         return false;
@@ -748,7 +980,12 @@ bool subscribe(natsConnection* connection, natsSubscription*& subscription,
 
 // Connects to NATS and subscribes to the three incoming subjects. Only call
 // this after the whole runtime configuration has been checked.
+//
+// `model_inbox` and `input_inbox` are the chunk reassemblers of the model and
+// input subjects. NATS keeps raw pointers to them, so the caller must keep
+// them alive longer than `nats` (see main()).
 bool connect_and_subscribe(const runtime_config& settings, shared_state& state,
+                           chunk_inbox& model_inbox, chunk_inbox& input_inbox,
                            nats_resources& nats) {
     // Connection options let us register the "connection closed" callback.
     // Each step runs only if the previous one succeeded (status still NATS_OK).
@@ -765,11 +1002,11 @@ bool connect_and_subscribe(const runtime_config& settings, shared_state& state,
 
     // `&&` stops at the first failure, so we never subscribe after an error.
     return subscribe(nats.connection, nats.model, settings.model_subject,
-                     on_model_message, state, "model") &&
+                     on_model_message, &model_inbox, settings.model_pending_bytes, "model") &&
            subscribe(nats.connection, nats.input, settings.input_subject,
-                     on_input_message, state, "input") &&
+                     on_input_message, &input_inbox, settings.input_pending_bytes, "input") &&
            subscribe(nats.connection, nats.shutdown, settings.shutdown_subject,
-                     on_shutdown_message, state, "shutdown");
+                     on_shutdown_message, &state, 0, "shutdown");
 }
 
 // ----------------------------------------------------------------------------
@@ -814,12 +1051,12 @@ bool process_input(const std::string& payload, loaded_model& active,
     // Flush because it is the complete message body sent to NATS.
     const std::string output = encode_predictions(predictions);
 
-    // Publish queues the message locally; Flush waits until the NATS server
-    // has really received it, so failures show up here and not later.
-    natsStatus status = natsConnection_Publish(
-        connection, output_subject.c_str(), output.data(),
-        static_cast<int>(output.size()));
-    if (status == NATS_OK) status = natsConnection_Flush(connection);
+    // The result may be bigger than one NATS message can hold, so it is sent
+    // as a chunked transfer (see <chunk_transfer.hpp>). publish() cuts it into
+    // chunks and waits until the NATS server has really received all of them,
+    // so failures show up here and not later. A result that fits into one chunk
+    // is simply a transfer of one chunk.
+    const natsStatus status = PhantomX::Chunks::publish(connection, output_subject, output);
     if (status != NATS_OK) {
         std::cerr << "failed to publish prediction: " << natsStatus_GetText(status) << '\n';
         return false;
@@ -926,15 +1163,19 @@ int main(int argc, char* argv[]) {
     }
 
     // Declaration order matters: locals are destroyed in reverse order, so
-    // `nats` (which stops all callbacks) is cleaned up BEFORE `state`, which
-    // the callbacks use. That way no callback can touch a destroyed object.
+    // `nats` (which stops all callbacks) is cleaned up BEFORE `state` and the
+    // two chunk inboxes, which the callbacks use. That way no callback can
+    // touch a destroyed object.
     shared_state state;
+    // The size limits come from the "limits" object of the runtime JSON.
+    chunk_inbox model_inbox(state, settings.max_model_bytes);  // reassembles model chunks
+    chunk_inbox input_inbox(state, settings.max_input_bytes);  // reassembles input chunks
     nats_resources nats;
 
     // Step 3: connect only after the complete runtime configuration has been
     // checked. Connecting BEFORE the startup model is loaded means inputs that
     // arrive during a slow load are queued instead of being lost.
-    if (!connect_and_subscribe(settings, state, nats)) return 1;
+    if (!connect_and_subscribe(settings, state, model_inbox, input_inbox, nats)) return 1;
 
     // Step 4: optional startup model. Failure is logged inside
     // load_model_file() and leaves `initial` empty; it never stops the program.
@@ -942,7 +1183,7 @@ int main(int argc, char* argv[]) {
     if (settings.model_file) initial = load_model_file(*settings.model_file);
 
     // Step 5: run until a shutdown message (status 0) or a fatal error
-    // (status 1). Returning from main destroys `nats` and `state` as described
-    // above.
+    // (status 1). Returning from main destroys `nats`, the chunk inboxes and
+    // `state` as described above.
     return serve(settings, state, nats.connection, std::move(initial));
 }

@@ -106,21 +106,26 @@ shutdown subjects, and publishes trained models to the model subject:
 ./build/bin/phantomx-learner samples/learner-online.json
 ```
 
-Dataset messages contain:
+Dataset payloads contain:
 
 ```text
 [configuration JSON][dataset JSON]
 ```
 
-Published model messages contain:
+Published model payloads contain:
 
 ```text
 [configuration JSON][serialized boost model]
 ```
 
-The learner processes one dataset at a time. Datasets received while it is
-busy are discarded. A message on the configured shutdown subject stops the
-learner successfully.
+Both travel as chunked transfers (see [Large payloads](#large-payloads-chunked-transfers)),
+and the online configuration must contain a `limits` object (see
+[Learner online limits](#learner-online-limits)).
+
+The learner processes one dataset at a time. A dataset counts as received once
+all of its chunks have arrived; datasets received while the learner is busy are
+discarded. A message on the configured shutdown subject stops the learner
+successfully.
 
 ## Running the thinker
 
@@ -132,8 +137,11 @@ The thinker is the prediction service. It requires a runtime configuration:
 
 It subscribes to the configured model, input, and shutdown subjects. Models
 published by the online learner can be sent to the thinker's model subject.
-Input messages contain feature indexes, and prediction results are published
-to the configured output subject.
+Input payloads contain feature indexes, and prediction results are published
+to the configured output subject. Model, input, and output payloads travel as
+chunked transfers (see [Large payloads](#large-payloads-chunked-transfers)), and
+the thinker's runtime configuration must contain a `limits` object (see
+[Thinker limits](#thinker-limits)).
 
 The thinker can also load an initial model file by setting the optional
 `model` field in its runtime configuration. A shutdown message on the
@@ -153,6 +161,134 @@ configuration. The data configuration must contain:
 }
 ```
 
-Learner hyperparameters must be explicitly present in the runtime JSON. Each
-one may either be a numeric override or the string `"default"`, which keeps the
-default defined by the learner implementation.
+## Large payloads (chunked transfers)
+
+A NATS server refuses any single message larger than its `max_payload` setting
+(1 MB unless the server was configured otherwise), and datasets, models, and
+prediction lists are often larger. PhantomX therefore sends these payloads as
+numbered chunks and reassembles them on the receiving side:
+
+| Program | Chunked subjects |
+| --- | --- |
+| `phantomx-learner` (online) | receives datasets, publishes models |
+| `phantomx-thinker` | receives models and inputs, publishes outputs |
+
+Every chunk is one NATS message made of a 32-byte header (transfer id, total
+payload size, the marker `PXCH`, chunk index, chunk count, and a CRC-32 of the
+whole payload) followed by a slice of the payload. The sender and the receiver
+live in [`chunk_transfer.hpp`](include/chunk_transfer.hpp) (`PhantomX::Chunks::publish`
+and `PhantomX::Chunks::receiver`); the top of that file documents the exact
+layout.
+
+- Any program that publishes datasets or inputs, or reads outputs, must use the
+  same chunk framing, even for a tiny payload (a transfer of one chunk).
+- The shutdown subjects are not chunked; any message on them stops the program.
+- Each chunked subject is assumed to have exactly one publisher.
+- An incomplete, out-of-order, or corrupted transfer is logged and dropped as a
+  whole. Plain NATS never redelivers, so the sender must send it again.
+
+## Runtime configuration reference
+
+Neither program has hidden defaults: every setting described below must be
+written in the runtime JSON. Where a setting accepts the string `"default"`,
+writing it explicitly selects the built-in value listed in the tables. Leaving
+the key out is an error, not a request for the default.
+
+### Learner hyperparameters
+
+The learner (both modes) requires a `hyperparameters` object holding all six
+keys. Each value is either a number or the string `"default"`. With `"default"`
+the learner does not touch that setting and keeps the value built into
+`boost::learner`.
+
+| Key | Type | Default | What it controls |
+| --- | --- | --- | --- |
+| `max_features` | whole number | `-1` (no limit) | Number of features considered when evaluating the quality of each split. A negative value means every feature is considered at every split. |
+| `min_samples_leaf` | whole number | `-1` (disabled) | Minimum number of samples required at any leaf node. A negative value ignores the constraint. |
+| `min_samples_split` | whole number | `-1` (disabled) | Minimum number of samples a node needs before it may be split. A negative value ignores the constraint. |
+| `growth_rate` | number | `2.5` | The constant `k` in `f(x) = e^(k * x) - 1`, which weights leaf nodes by purity. Must be greater than 0. This is not a boosting shrinkage or learning rate. |
+| `max_population` | whole number | `20` | Maximum number of boosting stages, i.e. the upper bound on the number of trees in the ensemble. Must be greater than 0. |
+| `min_accuracy` | number | `0.5` | Minimum accuracy as a fraction in the range (0, 1]. |
+
+Example that keeps every built-in value:
+
+```json
+"hyperparameters": {
+  "max_features": "default",
+  "min_samples_leaf": "default",
+  "min_samples_split": "default",
+  "growth_rate": "default",
+  "max_population": "default",
+  "min_accuracy": "default"
+}
+```
+
+Validation happens in two steps:
+
+1. When the program starts, each number is checked for its type. Whole-number
+   settings must be real whole numbers (`3`, not `3.0`) that fit in a C++
+   `int`; the other settings must be finite numbers that fit in a `float`.
+2. When training starts, the learner's own setters check that the value makes
+   sense. `max_features`, `min_samples_leaf`, and `min_samples_split` accept
+   any non-zero whole number (zero is rejected, negative values disable the
+   constraint); `growth_rate` and `max_population` must be greater than 0; and
+   `min_accuracy` must be greater than 0 and at most 1. In offline mode a
+   rejected value ends the run with exit status 1. In online mode the dataset is
+   dropped, the reason is logged, and the learner keeps serving.
+
+### Learner online limits
+
+The online learner configuration requires a `limits` object holding all three
+keys below. Offline mode does not use it. Each value is a whole number of bytes
+(1 or more) or the string `"default"`.
+
+| Key | Default | Maximum | What it controls |
+| --- | --- | --- | --- |
+| `max_dataset_bytes` | `1073741824` (1 GiB) | 64-bit integer | Largest dataset payload accepted. A transfer announcing more is refused, which also protects against corrupt chunk headers. |
+| `max_model_bytes` | `1073741824` (1 GiB) | 64-bit integer | Largest trained model published. A bigger model is logged and dropped instead of being sent. Keep it equal to the thinker's `max_model_bytes`, because the thinker refuses anything above its own limit. |
+| `dataset_pending_bytes` | `1073741824` (1 GiB) | `2147483647` | How many bytes NATS may queue for the dataset subscription while the learner is still busy with earlier chunks. When the queue is full, NATS drops new messages ("slow consumer") and the transfer is ruined. |
+
+Example:
+
+```json
+"limits": {
+  "max_dataset_bytes": "default",
+  "max_model_bytes": "default",
+  "dataset_pending_bytes": 536870912
+}
+```
+
+### Thinker limits
+
+The thinker runtime configuration requires a `limits` object holding all four
+keys below, each a whole number of bytes (1 or more) or the string `"default"`.
+
+| Key | Default | Maximum | What it controls |
+| --- | --- | --- | --- |
+| `max_model_bytes` | `1073741824` (1 GiB) | 64-bit integer | Largest model payload accepted. A transfer announcing more is refused. |
+| `max_input_bytes` | `67108864` (64 MiB) | 64-bit integer | Largest input payload accepted. |
+| `model_pending_bytes` | `1073741824` (1 GiB) | `2147483647` | NATS queue limit for the model subscription (see `dataset_pending_bytes` above). |
+| `input_pending_bytes` | `134217728` (128 MiB) | `2147483647` | NATS queue limit for the input subscription. |
+
+Example:
+
+```json
+"limits": {
+  "max_model_bytes": "default",
+  "max_input_bytes": 67108864,
+  "model_pending_bytes": "default",
+  "input_pending_bytes": "default"
+}
+```
+
+### Notes on the limits
+
+- `"default"` means the built-in value of the PhantomX program, not the default
+  of the NATS library.
+- The pending limits only bound the backlog waiting for the program to process
+  chunks, not the total transfer size. Keep them comfortably above the burst
+  the sender can produce before the receiver catches up. A higher limit can use
+  more memory, because the queue only fills when the receiver falls behind.
+- A missing key, `null`, `0`, a negative or fractional number, a number above
+  the maximum, or any string other than `"default"` stops the program at
+  startup with exit status 1 and a message naming the key.

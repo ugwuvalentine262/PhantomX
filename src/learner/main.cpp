@@ -80,15 +80,18 @@
 //  ONLINE MODE (a service that listens on NATS)
 //  --------------------------------------------
 //  Required: "nats" (address and port), "subjects" (dataset_host,
-//  model_host, shutdown) and "retry" (attempts and delay_ms). Optional: "log".
+//  model_host, shutdown), "retry" (attempts and delay_ms) and "limits" (three
+//  sizes in bytes, see below). Optional: "log".
 //
-//    * dataset_host: the subject we LISTEN on. A message there holds
+//    * dataset_host: the subject we LISTEN on. A payload there holds
 //          [data configuration JSON][dataset JSON]
-//      glued together in one payload. The first JSON document initializes the
-//      config, the second one is the dataset.
+//      glued together. The first JSON document initializes the config, the
+//      second one is the dataset. The payload arrives as a chunked transfer
+//      (see CHUNKED TRANSFERS below).
 //    * model_host: the subject we PUBLISH on. After training we send
 //          [data configuration JSON][serialized boost model]
-//      which is exactly the layout the PhantomX-thinker expects.
+//      which is exactly the layout the PhantomX-thinker expects. It is sent
+//      as a chunked transfer (see CHUNKED TRANSFERS below).
 //    * shutdown: a message with ANY payload (even an empty one) stops the
 //      program with exit status 0. It is the only way to get status 0.
 //
@@ -98,9 +101,51 @@
 //  with exit status 1. A delay longer than one hour is capped at one hour, and
 //  a warning saying so is logged.
 //
+//  Size limits: the REQUIRED "limits" object holds three sizes in BYTES. Each
+//  is EITHER a whole number of bytes (1 or more) OR the string "default",
+//  which selects this program's built-in value (listed below). All three
+//  members must be present. A missing member, null, zero, a negative or
+//  fractional number, a number that is too large, or any other string makes
+//  the program stop at startup with exit status 1 and an explanation.
+//
+//      "limits": {
+//          "max_dataset_bytes":     number | "default",
+//          "max_model_bytes":       number | "default",
+//          "dataset_pending_bytes": number | "default"
+//      }
+//
+//    max_dataset_bytes      Largest dataset payload we accept. A dataset
+//                           transfer announcing more is refused, which also
+//                           protects us from corrupt chunk headers.
+//                           Built-in default: 1073741824 (1 GiB).
+//
+//    max_model_bytes        Largest trained model we publish; a bigger one is
+//                           logged and dropped instead of being sent. Keep it
+//                           equal to the PhantomX-thinker's
+//                           limits.max_model_bytes, because the thinker
+//                           refuses anything bigger than ITS limit.
+//                           Built-in default: 1073741824 (1 GiB).
+//
+//    dataset_pending_bytes  How many bytes NATS may hold in the queue of the
+//                           DATASET subscription while our callback is still
+//                           busy with earlier messages. When the queue is
+//                           full NATS silently drops new messages ("slow
+//                           consumer"), and a dropped chunk ruins the whole
+//                           transfer. A big dataset is a burst of many
+//                           chunks, so this should be comfortably larger than
+//                           the burst the sender can produce before our
+//                           callback catches up. NATS takes this value as a
+//                           plain `int`, so it can be at most 2147483647.
+//                           Built-in default: 1073741824 (1 GiB).
+//
+//  "default" always means the built-in value of THIS program, not the default
+//  of the NATS library. A higher pending limit can use more memory (the queue
+//  only fills when the callback falls behind), so lower it if memory is tight.
+//
 //  One dataset at a time: the program can only train while it is sitting idle.
 //  A dataset that arrives while another one is being processed (or is already
-//  waiting its turn) is simply DISCARDED; the unfinished work carries on.
+//  waiting its turn) is simply DISCARDED; the unfinished work carries on. (A
+//  dataset counts as "arrived" once ALL its chunks have been received.)
 //
 //  HOW SHUTDOWN WORKS IN ONLINE MODE
 //  ---------------------------------
@@ -116,14 +161,45 @@
 //  So after a shutdown message the program exits as soon as it is no longer
 //  inside learn(). A lost NATS connection is checked at the same places.
 //
-//  WHAT HAPPENS WHEN A MODEL IS TOO BIG FOR NATS
-//  ---------------------------------------------
-//  A NATS server refuses messages larger than its "max_payload" setting
-//  (1 MB unless the server was configured otherwise). If a trained model does
-//  not fit, we log an error that names both sizes, DROP that model and keep
-//  listening for the next dataset. (The same limit also applies to the
-//  datasets other programs send us.) A real connection failure while
-//  publishing is different: it is fatal and ends the program with status 1.
+//  CHUNKED TRANSFERS (how big payloads travel over NATS)
+//  -----------------------------------------------------
+//  A NATS server refuses any single message bigger than its "max_payload"
+//  setting (1 MB unless the server was configured otherwise), and datasets and
+//  models are often bigger than that. So neither the dataset subject nor the
+//  model subject carries a payload in one message. Instead:
+//
+//    * the sender cuts the payload into numbered CHUNKS and publishes every
+//      chunk as its own NATS message, each starting with a small header;
+//    * the receiver collects the chunks, checks them (order, size, CRC-32
+//      checksum) and glues them back into the original payload.
+//
+//  The header layout, the sender (PhantomX::Chunks::publish) and the receiver
+//  (PhantomX::Chunks::receiver) live in <chunk_transfer.hpp>; read the comment
+//  at the top of that file for the exact byte layout.
+//
+//  What this means:
+//
+//    * The program that publishes datasets MUST use the same chunk framing,
+//      even for a tiny dataset (a transfer of one chunk). The PhantomX-thinker
+//      uses the same framing to receive our models.
+//    * Exactly ONE program publishes on each subject (one publisher of
+//      datasets, and this program as the only publisher of models), so the
+//      dataset receiver tracks only ONE transfer at a time. If the first chunk
+//      of a new transfer arrives while an older one is unfinished, the
+//      unfinished one is abandoned (the newer wins) and a line is logged.
+//    * An incomplete, out-of-order or corrupted transfer is logged and dropped
+//      as a whole. Plain NATS never redelivers, so the sender must send it
+//      again.
+//    * Limits (the "limits" object of the runtime JSON): a dataset announcing
+//      more than limits.max_dataset_bytes is refused (a corrupt header cannot
+//      make us allocate absurd amounts of memory). A trained model bigger than
+//      limits.max_model_bytes is not published (the thinker would refuse it
+//      anyway): we log an error naming the size, DROP that model and keep
+//      listening for the next dataset. A real connection failure while
+//      publishing is different: it is fatal and ends the program with status 1.
+//    * The "busy" rule still applies to whole datasets: chunks of a dataset
+//      that arrives while we are training are reassembled by the NATS thread
+//      and the finished dataset is then discarded.
 //
 //  WHAT HAPPENS WHEN SOMETHING THROWS
 //  ----------------------------------
@@ -156,7 +232,9 @@
 //  In online mode the NATS library calls our "callback" functions on ITS OWN
 //  background threads whenever a message arrives. (A callback is a function
 //  we hand to a library so that the library can call us back later.) The main
-//  thread does the real work (decoding, training, publishing). The two sides
+//  thread does the real work (decoding, training, publishing). The dataset
+//  callback also reassembles the chunks of a dataset, so the main thread only
+//  ever sees complete payloads. The two sides
 //  never touch each other's data directly. Instead they meet in one object,
 //  `online_state`, whose data is protected by a mutex (a lock that lets only
 //  one thread in at a time). The callbacks drop things into it, and the main
@@ -199,6 +277,11 @@
 //      "shutdown": "phantomx.shutdown"
 //    },
 //    "retry": {"delay_ms": 1000, "attempts": 5},
+//    "limits": {
+//      "max_dataset_bytes": "default",
+//      "max_model_bytes": "default",
+//      "dataset_pending_bytes": 536870912
+//    },
 //    "hyperparameters": {
 //      "max_features": "default",
 //      "min_samples_leaf": "default",
@@ -251,6 +334,10 @@
 
 #include <nlohmann/json.hpp>   // JSON parsing library
 
+#include <chunk_transfer.hpp>  // PhantomX::Chunks::publish / ::receiver: splitting big payloads
+                               // into NATS-sized chunks and reassembling them (see the big
+                               // comment at the top of that header for the wire format)
+
 #include <boost.hpp>           // the boosting MODEL: the trained model and its binary read/write API
                                // (<angle brackets> = searched for on the compiler's include paths)
 #include <configuration.hpp>   // PhantomX::config (feature/label mapping and goal_id)
@@ -293,6 +380,14 @@ struct hyperparameters {
     std::optional<float> min_accuracy;
 };
 
+// Built-in default values for the three members of the "limits" object (online
+// mode). A member written as the string "default" in the runtime JSON receives
+// the matching value below. (See the "limits" description at the top of this
+// file for what each number controls.)
+constexpr std::uint64_t kDefaultMaxDatasetBytes = std::uint64_t{1} << 30;      // 1 GiB
+constexpr std::uint64_t kDefaultMaxModelBytes = std::uint64_t{1} << 30;        // 1 GiB
+constexpr std::uint64_t kDefaultDatasetPendingBytes = std::uint64_t{1} << 30;  // 1 GiB
+
 // Plain bundle of the validated values read from the runtime JSON file. After
 // parsing, the rest of the program uses this structure instead of looking at
 // raw JSON again.
@@ -317,6 +412,12 @@ struct runtime_config {
     std::string shutdown_subject;   // where the stop signal arrives
     std::uint64_t retry_delay_ms = 0;   // pause between connection attempts
     std::uint64_t retry_attempts = 0;   // total number of connection attempts
+
+    // The "limits" object, already resolved: a "default" in the JSON has been
+    // replaced by the built-in value, so these always hold real byte counts.
+    std::uint64_t max_dataset_bytes = 0;  // largest dataset payload accepted
+    std::uint64_t max_model_bytes = 0;    // largest trained model we publish
+    int dataset_pending_bytes = 0;        // NATS queue limit, dataset subscription
 
     // Used by both modes.
     std::optional<std::string> log_file;    // stderr redirect path, if any
@@ -427,6 +528,54 @@ bool read_uint64(const json& object, const char* name, std::uint64_t& result,
         return false;
     }
     return true;
+}
+
+// Reads one REQUIRED size limit (in bytes) from the "limits" object.
+//
+//   * the string "default"  -> `result` receives `default_value`, the built-in
+//                              value of this program.
+//   * a whole number >= 1   -> `result` receives it, but only if it is not
+//                              bigger than `largest`.
+//   * anything else (missing key, null, zero, negative, fractional, another
+//     string, ...)          -> false and an explanation in `error`.
+//
+// `largest` exists because NATS takes the pending-bytes limit as a plain
+// `int`: a bigger number would silently wrap around into a different one.
+//
+// nlohmann's `is_number_unsigned()` is true for every non-negative whole
+// number written in the JSON, so negative numbers (and 1.5 or 1e3) fall
+// through to the final error instead of being converted.
+bool read_limit(const json& limits, const char* name, std::uint64_t default_value,
+                std::uint64_t largest, std::uint64_t& result, std::string& error) {
+    const std::string full_name = std::string("limits.") + name;
+
+    // The member must exist: there is no silent fallback for a missing one.
+    if (!limits.contains(name)) {
+        error = "'" + full_name + "' is missing (write a size in bytes or \"default\")";
+        return false;
+    }
+    const json& value = limits.at(name);
+
+    if (value.is_string()) {
+        // The only string allowed is exactly "default".
+        if (value.get<std::string>() == "default") {
+            result = default_value;
+            return true;
+        }
+    } else if (value.is_number_unsigned()) {
+        const std::uint64_t bytes = value.get<std::uint64_t>();
+        if (bytes >= 1 && bytes <= largest) {
+            result = bytes;
+            return true;
+        }
+        error = "'" + full_name + "' must be between 1 and " + std::to_string(largest) +
+                " bytes";
+        return false;
+    }
+
+    error = "'" + full_name +
+            "' must be a whole number of bytes (1 or more) or the string \"default\"";
+    return false;
 }
 
 // Reads one WHOLE-NUMBER hyperparameter from the "hyperparameters" object.
@@ -616,15 +765,17 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
         // successfully trained model is published on NATS.
         if (!root.contains("nats") || !root.at("nats").is_object() ||
             !root.contains("subjects") || !root.at("subjects").is_object() ||
-            !root.contains("retry") || !root.at("retry").is_object()) {
-            error = "online configuration requires 'nats', 'subjects', and 'retry' objects";
+            !root.contains("retry") || !root.at("retry").is_object() ||
+            !root.contains("limits") || !root.at("limits").is_object()) {
+            error = "online configuration requires 'nats', 'subjects', 'retry', and 'limits' objects";
             return false;
         }
 
-        // Short names for the three sub-objects (references, so nothing is copied).
+        // Short names for the four sub-objects (references, so nothing is copied).
         const json& nats = root.at("nats");
         const json& subjects = root.at("subjects");
         const json& retry = root.at("retry");
+        const json& limits = root.at("limits");
 
         std::string address;
         std::uint64_t port = 0;
@@ -643,6 +794,23 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
             error = "nats.port must be between 1 and 65535";
             return false;
         }
+
+        // The three size limits: each member is REQUIRED and is a byte count
+        // or the string "default". The pending limit must also fit an `int`,
+        // because that is what the NATS library takes.
+        constexpr std::uint64_t largest_int = std::numeric_limits<int>::max();
+        constexpr std::uint64_t largest_size = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t dataset_pending = 0;
+        if (!read_limit(limits, "max_dataset_bytes", kDefaultMaxDatasetBytes, largest_size,
+                        result.max_dataset_bytes, error) ||
+            !read_limit(limits, "max_model_bytes", kDefaultMaxModelBytes, largest_size,
+                        result.max_model_bytes, error) ||
+            !read_limit(limits, "dataset_pending_bytes", kDefaultDatasetPendingBytes,
+                        largest_int, dataset_pending, error)) {
+            return false;
+        }
+        // Safe: the value was checked to be at most the largest int.
+        result.dataset_pending_bytes = static_cast<int>(dataset_pending);
 
         // The address and port form the NATS URL.
         result.nats_url = "nats://" + address + ":" + std::to_string(port);
@@ -1129,23 +1297,45 @@ struct online_state {
 //  NATS callbacks (run on NATS library threads, so they must stay tiny)
 // ----------------------------------------------------------------------------
 
-// Copies a NATS message body into an std::string we own. The message itself
-// belongs to the NATS library until we destroy it in the callbacks below.
-std::string copy_message(natsMsg* message) {
-    const char* data = natsMsg_GetData(message);
-    const int length = natsMsg_GetDataLength(message);
-    // An empty body gives an empty string.
-    if (data == nullptr || length <= 0) {
-        return {};
-    }
-    return std::string(data, static_cast<std::size_t>(length));
-}
+// How many unfinished transfers the dataset receiver tracks at once. The
+// dataset subject has exactly ONE publisher, which sends one transfer after
+// another, so one is enough. When a new transfer starts while the previous one
+// is unfinished (say the publisher crashed halfway and restarted), the old one
+// is abandoned. Raise this only if a second program ever publishes datasets.
+constexpr std::size_t kMaxOpenTransfers = 1;
+
+// Everything the dataset callback needs: where to deliver finished payloads
+// (`state`) and the receiver that glues chunks together. The receiver is only
+// ever touched by the dataset subscription's callback, which NATS runs on one
+// thread at a time, so it needs no mutex.
+struct chunk_inbox {
+    online_state* state;
+    PhantomX::Chunks::receiver chunks;
+
+    chunk_inbox(online_state& shared, std::uint64_t max_payload_bytes)
+        : state(&shared), chunks(max_payload_bytes, kMaxOpenTransfers) {}
+};
 
 // Called by NATS for every message on the dataset subject. `closure` is the
-// pointer we gave NATS when subscribing: it is our online_state. The unnamed
-// parameters (connection, subscription) are ones we do not need.
+// pointer we gave NATS when subscribing: here it is our chunk_inbox. The
+// unnamed parameters (connection, subscription) are ones we do not need.
+//
+// Each message is ONE CHUNK of a dataset payload. Only when the last chunk has
+// arrived and the checksum matches does the callback hand the whole payload to
+// the main thread; until then nothing happens.
 void on_dataset(natsConnection*, natsSubscription*, natsMsg* message, void* closure) {
-    static_cast<online_state*>(closure)->post_dataset(copy_message(message));
+    auto* inbox = static_cast<chunk_inbox*>(closure);
+    // An exception must never escape into the NATS C library's thread (that
+    // would terminate the whole program), so everything is caught here.
+    try {
+        auto whole = inbox->chunks.add(natsMsg_GetData(message),
+                                       natsMsg_GetDataLength(message));
+        if (whole) {
+            inbox->state->post_dataset(std::move(*whole));
+        }
+    } catch (const std::exception& exception) {
+        std::cerr << "dataset chunk handling failed: " << exception.what() << '\n';
+    }
     natsMsg_Destroy(message);  // we are done with it; free it
 }
 
@@ -1202,7 +1392,7 @@ struct nats_resources {
 //
 // Returns true when connected and subscribed, false when all attempts failed.
 bool connect_online(const runtime_config& settings, online_state& state,
-                    nats_resources& resources) {
+                    chunk_inbox& dataset_inbox, nats_resources& resources) {
     // The pause between attempts is capped at one hour. Without a cap, a huge
     // number in the JSON would wrap around into a negative duration (and the
     // program would not pause at all) or overflow inside the clock code.
@@ -1235,12 +1425,21 @@ bool connect_online(const runtime_config& settings, online_state& state,
         }
         natsOptions_Destroy(options);  // the options object is no longer needed
 
-        // Subscribe to the two incoming subjects. `&state` becomes the
-        // `closure` argument the callbacks receive later.
+        // Subscribe to the two incoming subjects. The pointer given here
+        // becomes the `closure` argument the callbacks receive later: the
+        // dataset callback gets its chunk_inbox, the shutdown callback gets
+        // the shared state.
         if (status == NATS_OK) {
             status = natsConnection_Subscribe(&resources.dataset, resources.connection,
                                               settings.dataset_subject.c_str(),
-                                              on_dataset, &state);
+                                              on_dataset, &dataset_inbox);
+        }
+        if (status == NATS_OK) {
+            // Allow a big burst of chunks to queue up (the byte limit comes
+            // from limits.dataset_pending_bytes). -1 removes the limit on the
+            // NUMBER of queued messages.
+            status = natsSubscription_SetPendingLimits(resources.dataset, -1,
+                                                       settings.dataset_pending_bytes);
         }
         if (status == NATS_OK) {
             status = natsConnection_Subscribe(&resources.shutdown, resources.connection,
@@ -1333,46 +1532,25 @@ enum class publish_result {
     failed       // a real connection problem; fatal
 };
 
-// Publishes one finished message on `subject` and waits until the NATS server
-// has really received it.
+// Publishes one finished message on `subject`, as a chunked transfer (see
+// <chunk_transfer.hpp>), and waits until the NATS server has really received
+// every chunk.
 //
-// The size is checked BEFORE sending, because a NATS server refuses messages
-// larger than its max_payload setting. Oversized messages are reported as
-// `too_large` so the caller can drop that one model and keep running; every
-// other failure is reported as `failed`.
+// A model bigger than `max_model_bytes` (limits.max_model_bytes in the runtime
+// JSON) is reported as `too_large` without sending anything, so the caller can drop that one model and keep running.
+// Every other failure (a real connection problem) is reported as `failed`.
 publish_result publish_model(natsConnection* connection, const std::string& subject,
-                             const std::string& message) {
-    // The server tells us its limit when we connect. Zero means "unknown".
-    const std::int64_t server_limit = natsConnection_GetMaxPayload(connection);
-
-    // The publish function also takes the length as a plain `int`, which sets
-    // a second, hard ceiling of about 2 GB.
-    const std::size_t int_limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
-
-    const bool over_server_limit =
-        server_limit > 0 && message.size() > static_cast<std::size_t>(server_limit);
-    if (over_server_limit || message.size() > int_limit) {
+                             const std::string& message, std::uint64_t max_model_bytes) {
+    if (message.size() > max_model_bytes) {
         std::cerr << "trained model message is " << message.size()
-                  << " bytes but the NATS server accepts at most " << server_limit
-                  << " bytes; the model was NOT published (raise max_payload in the "
-                     "NATS server configuration to fix this)\n";
+                  << " bytes but at most " << max_model_bytes
+                  << " bytes are allowed; the model was NOT published\n";
         return publish_result::too_large;
     }
 
-    // Publish queues the message locally; Flush waits until the server has
-    // really received it, so failures show up here and not later.
-    natsStatus status = natsConnection_Publish(connection, subject.c_str(),
-                                               message.data(),
-                                               static_cast<int>(message.size()));
-    if (status == NATS_MAX_PAYLOAD) {
-        // The server's limit was not known up front, but it said no anyway.
-        std::cerr << "NATS server refused the " << message.size()
-                  << "-byte trained model as too large; the model was NOT published\n";
-        return publish_result::too_large;
-    }
-    if (status == NATS_OK) {
-        status = natsConnection_Flush(connection);
-    }
+    // publish() cuts the message into chunks that fit the server's max_payload
+    // and flushes, so failures show up here and not later.
+    const natsStatus status = PhantomX::Chunks::publish(connection, subject, message);
     if (status != NATS_OK) {
         std::cerr << "failed to publish trained model: " << natsStatus_GetText(status) << '\n';
         return publish_result::failed;
@@ -1450,7 +1628,8 @@ dataset_outcome handle_dataset(const std::string& payload,
         }
 
         // Step 5: publish.
-        switch (publish_model(connection, settings.model_subject, message)) {
+        switch (publish_model(connection, settings.model_subject, message,
+                                  settings.max_model_bytes)) {
             case publish_result::published:
                 break;
             case publish_result::too_large:
@@ -1482,13 +1661,15 @@ dataset_outcome handle_dataset(const std::string& payload,
 // NATS callbacks merely fill `online_state` and ring the bell.
 int run_online(const runtime_config& settings) {
     // Declaration order matters: locals are destroyed in reverse order, so
-    // `resources` (which stops all callbacks) is cleaned up BEFORE `state`,
-    // which the callbacks use. That way no callback can touch a destroyed
-    // object.
+    // `resources` (which stops all callbacks) is cleaned up BEFORE `state` and
+    // the chunk inbox, which the callbacks use. That way no callback can touch
+    // a destroyed object.
     online_state state;
+    // The size limit comes from the "limits" object of the runtime JSON.
+    chunk_inbox dataset_inbox(state, settings.max_dataset_bytes);  // reassembles dataset chunks
     nats_resources resources;
 
-    if (!connect_online(settings, state, resources)) {
+    if (!connect_online(settings, state, dataset_inbox, resources)) {
         std::cerr << "unable to connect to NATS after " << settings.retry_attempts
                   << " attempts\n";
         return 1;
