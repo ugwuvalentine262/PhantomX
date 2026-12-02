@@ -108,8 +108,13 @@ model. Reports always contain exactly two top-level fields, `training` and
       "max_population": 20,
       "min_accuracy": 0.5
     },
-    "population": 20,
-    "accuracy": [],
+    "population": 1,
+    "metrics": [
+      {
+        "accuracy": 0.0,
+        "misclassified": 6
+      }
+    ],
     "decision_tree_reports": []
   },
   "testing": {

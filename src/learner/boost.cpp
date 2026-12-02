@@ -210,7 +210,11 @@ boost boost::learner::learn(nlohmann::json& _report)
         {"min_accuracy", get_min_accuracy()}
     };
     _report["training"]["population"] = 0;
-    _report["training"]["accuracy"] = nlohmann::json::array();
+    // One metrics entry is appended after every boosting iteration. Keeping
+    // accuracy and misclassification count together ensures that both values
+    // describe the same growing ensemble, rather than relying on parallel
+    // arrays that could drift out of alignment.
+    _report["training"]["metrics"] = nlohmann::json::array();
     _report["training"]["decision_tree_reports"] = nlohmann::json::array();
     _report["testing"] = nullptr;
 
@@ -254,7 +258,15 @@ boost boost::learner::learn(nlohmann::json& _report)
         accuracy = evaluation.accuracy;
         ++population;
 
-        _report["training"]["accuracy"].push_back(accuracy);
+        // Record the evaluation produced immediately after adding this tree.
+        // `accuracy` is the ensemble's certainty-weighted accuracy, while
+        // `misclassified` is the plain number of samples not in the evaluation
+        // result's correct set. Both belong to one metrics object for this
+        // boosting population.
+        _report["training"]["metrics"].push_back({
+            {"accuracy", evaluation.accuracy},
+            {"misclassified", evaluation.misclassified.size()}
+        });
         _report["training"]["decision_tree_reports"].push_back(std::move(tree_report));
         _report["training"]["population"] = population;
 

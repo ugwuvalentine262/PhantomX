@@ -205,7 +205,10 @@ public:
     //         "max_population": ..., "min_accuracy": ...
     //       },
     //       "population": <number of trees>,
-    //       "accuracy": [<ensemble accuracy after each tree>],
+    //       "metrics": [
+    //         {"accuracy": <ensemble accuracy>,
+    //          "misclassified": <sample count>}, ...
+    //       ],
     //       "decision_tree_reports": [
     //         {"nodes": ..., "leafs": ..., "accuracy": ..., ...}, ...
     //       ]
@@ -213,7 +216,7 @@ public:
     //     "testing": null
     //   }
     //
-    // The accuracy array and decision_tree_reports array have one entry per
+    // The metrics array and decision_tree_reports array have one entry per
     // boosting iteration and therefore normally have `population` entries.
     // Before the next iteration, each misclassified sample is updated
     // multiplicatively with:
