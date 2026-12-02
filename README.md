@@ -140,7 +140,8 @@ published by the online learner can be sent to the thinker's model subject.
 Input payloads contain feature indexes, and prediction results are published
 to the configured output subject. Model, input, and output payloads travel as
 chunked transfers (see [Large payloads](#large-payloads-chunked-transfers)), and
-the thinker's runtime configuration must contain a `limits` object (see
+the thinker's runtime configuration must contain a `retry` object (see
+[Connection retry](#connection-retry)) and a `limits` object (see
 [Thinker limits](#thinker-limits)).
 
 The thinker can also load an initial model file by setting the optional
@@ -280,6 +281,30 @@ Example:
   "input_pending_bytes": "default"
 }
 ```
+
+### Connection retry
+
+Both the thinker and the online learner require a `retry` object holding both
+keys below. They control how the program tries to reach the NATS server at
+startup.
+
+| Key | Accepted values | What it controls |
+| --- | --- | --- |
+| `delay_ms` | whole number of milliseconds, `0` or more | Pause after a failed attempt. A delay above one hour is capped at one hour and a warning is logged. |
+| `attempts` | whole number, `1` or more | Total number of attempts; the first try counts as attempt 1. |
+
+Example:
+
+```json
+"retry": {"delay_ms": 1000, "attempts": 5}
+```
+
+If every attempt fails, the program exits with status 1. For the thinker an
+attempt also fails when one of its subscriptions cannot be created, and a failed
+attempt is cleaned up before the pause. Once connected, neither program
+reconnects on its own: losing an established connection for good ends the
+program with status 1. A missing key, `null`, a negative or fractional number,
+or `0` attempts stops the program at startup with a message naming the key.
 
 ### Notes on the limits
 

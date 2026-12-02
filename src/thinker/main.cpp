@@ -27,6 +27,7 @@
 //          "output": "phantomx.predictions",
 //          "shutdown": "phantomx.shutdown"
 //        },
+//        "retry": {"delay_ms": 1000, "attempts": 5},
 //        "limits": {
 //          "max_model_bytes": "default",
 //          "max_input_bytes": 67108864,
@@ -37,11 +38,28 @@
 //        "log": "/path/to/phantomx-thinker.log"
 //      }
 //
-//  REQUIRED values (ten): nats.address, nats.port, subjects.input,
-//  subjects.model, subjects.output, subjects.shutdown, limits.max_model_bytes,
-//  limits.max_input_bytes, limits.model_pending_bytes and
-//  limits.input_pending_bytes. The address and port form the NATS URL
-//  `nats://address:port`; subjects are used exactly as supplied.
+//  REQUIRED values (twelve): nats.address, nats.port, subjects.input,
+//  subjects.model, subjects.output, subjects.shutdown, retry.delay_ms,
+//  retry.attempts, limits.max_model_bytes, limits.max_input_bytes,
+//  limits.model_pending_bytes and limits.input_pending_bytes. The address and
+//  port form the NATS URL `nats://address:port`; subjects are used exactly as
+//  supplied.
+//
+//  Connecting (the "retry" object, both members required)
+//  ------------------------------------------------------
+//  If the NATS server cannot be reached, we wait retry.delay_ms milliseconds
+//  and try again, up to retry.attempts attempts IN TOTAL (the first try counts
+//  as attempt 1). retry.delay_ms is a whole number of milliseconds (0 means
+//  "try again immediately"); retry.attempts is a whole number of 1 or more. A
+//  missing member, null, a negative or fractional number, a zero attempts
+//  count or any other type stops the program at startup with exit status 1 and
+//  an explanation. If every attempt fails, the program gives up with exit
+//  status 1. A delay longer than one hour is capped at one hour, and a warning
+//  saying so is logged. An attempt fails if the connection cannot be made OR
+//  if one of the three subscriptions cannot be created; a failed attempt is
+//  cleaned up completely before the pause, so retrying never leaks sockets.
+//  Once connected, the program does not reconnect on its own: losing an
+//  established connection for good is fatal (exit status 1).
 //
 //  THE "limits" OBJECT (all four members are required)
 //  ---------------------------------------------------
@@ -179,7 +197,8 @@
 //  2. If "log" was given, redirect the error stream into that file. This can
 //     only happen after step 1 because the file name comes from the JSON.
 //
-//  3. Connect to NATS and subscribe to the model, input and shutdown subjects.
+//  3. Connect to NATS and subscribe to the model, input and shutdown subjects,
+//     retrying as configured by the "retry" object (see "Connecting" above).
 //
 //  4. If "model" was given, try to load that file. Success means the service
 //     starts with a model. Failure is logged and is NOT fatal.
@@ -214,9 +233,9 @@
 //
 //  9. Exit statuses:
 //         0  a message arrived on subjects.shutdown (the only way to get 0)
-//         1  anything else: bad runtime JSON, connection or subscription
-//            failure, the NATS connection was lost, or publishing a
-//            prediction failed
+//         1  anything else: bad runtime JSON, no connection and subscriptions
+//            after all retry.attempts attempts, the NATS connection was
+//            lost, or publishing a prediction failed
 //         2  wrong command-line usage
 //
 //  Threads and shared state (for readers new to this)
@@ -240,7 +259,8 @@
 
 #include <nats/nats.h>  // the NATS C client library (natsConnection, natsMsg, ...)
 
-#include <algorithm>           // std::sort
+#include <algorithm>           // std::sort, std::min (capping the pause between connection attempts)
+#include <chrono>              // std::chrono::milliseconds (pause between connection attempts)
 #include <condition_variable>  // std::condition_variable (the "bell")
 #include <cstddef>             // std::size_t
 #include <cstdint>             // fixed-size integers such as std::uint64_t
@@ -254,6 +274,7 @@
 #include <optional>            // std::optional ("a value that may be absent")
 #include <sstream>             // std::istringstream/ostringstream (in-memory streams)
 #include <string>              // std::string
+#include <thread>              // std::this_thread::sleep_for (pause between connection attempts)
 #include <utility>             // std::move, std::pair
 #include <vector>              // std::vector
 
@@ -301,6 +322,10 @@ struct runtime_config {
     std::string output_subject;    // where predictions are published
     std::string shutdown_subject;  // where the stop signal arrives
 
+    // The "retry" object: how hard we try to reach the NATS server at startup.
+    std::uint64_t retry_delay_ms = 0;   // pause between connection attempts
+    std::uint64_t retry_attempts = 0;   // total number of connection attempts (1 or more)
+
     // The "limits" object, already resolved: a "default" in the JSON has been
     // replaced by the built-in value, so these always hold real byte counts.
     std::uint64_t max_model_bytes = 0;   // largest model payload accepted
@@ -342,6 +367,48 @@ bool read_optional_path(const json& root, const char* name,
 
     // Good value: remember the path.
     result = value.get<std::string>();
+    return true;
+}
+
+// Reads one REQUIRED whole number from a sub-object such as "retry".
+//
+// `section` and `name` only serve the error message, which then names the full
+// member, for example 'retry.delay_ms'.
+//
+// JSON integers come in two flavours inside the library (signed and unsigned),
+// so both are handled explicitly. That way a negative number such as -1 can
+// never wrap around into a gigantic unsigned number like 18446744073709551615.
+// `must_be_positive` additionally rejects zero (used for the number of
+// connection attempts).
+bool read_uint64(const json& object, const char* section, const char* name,
+                 std::uint64_t& result, std::string& error,
+                 bool must_be_positive = false) {
+    const std::string full_name = std::string(section) + "." + name;
+
+    // The key must exist and hold a whole number.
+    if (!object.contains(name) || !object.at(name).is_number_integer()) {
+        error = "runtime configuration member '" + full_name + "' must be an integer";
+        return false;
+    }
+    const json& value = object.at(name);
+
+    if (value.is_number_unsigned()) {
+        // Already non-negative: take it as it is.
+        result = value.get<std::uint64_t>();
+    } else {
+        // Stored as a signed number: reject negatives before converting.
+        const std::int64_t signed_value = value.get<std::int64_t>();
+        if (signed_value < 0) {
+            error = "runtime configuration member '" + full_name + "' must not be negative";
+            return false;
+        }
+        result = static_cast<std::uint64_t>(signed_value);
+    }
+
+    if (must_be_positive && result == 0) {
+        error = "runtime configuration member '" + full_name + "' must be greater than zero";
+        return false;
+    }
     return true;
 }
 
@@ -471,6 +538,19 @@ bool read_runtime_config(const std::string& path,
         if (result.input_subject.empty() || result.model_subject.empty() ||
             result.output_subject.empty() || result.shutdown_subject.empty()) {
             error = "NATS subjects must not be empty";
+            return false;
+        }
+
+        // The "retry" object is REQUIRED, and so are both of its members.
+        // delay_ms may be zero ("try again at once"); attempts must be at
+        // least 1, otherwise we would never even try to connect.
+        if (!root.contains("retry") || !root.at("retry").is_object()) {
+            error = "runtime configuration must contain an object member 'retry'";
+            return false;
+        }
+        const json& retry = root.at("retry");
+        if (!read_uint64(retry, "retry", "delay_ms", result.retry_delay_ms, error) ||
+            !read_uint64(retry, "retry", "attempts", result.retry_attempts, error, true)) {
             return false;
         }
 
@@ -785,13 +865,34 @@ public:
         wake_.notify_one();
     }
 
-    // Records that the NATS connection is gone for good.
-    void post_connection_closed() {
+    // Records that the NATS connection `closed` is gone for good. Notices
+    // about any connection other than the one we currently rely on (see
+    // track_connection) are ignored: a connection abandoned after a failed
+    // connection attempt also produces a "closed" notice, and that must never
+    // be mistaken for losing the live connection.
+    void post_connection_closed(natsConnection* closed) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (closed != live_connection_) return;
             connection_closed_ = true;
         }
         wake_.notify_one();
+    }
+
+    // Tells the shared state which connection we now rely on. Called by the
+    // main thread right after a connection has been established.
+    void track_connection(natsConnection* connection) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        live_connection_ = connection;
+    }
+
+    // Stops relying on any connection and clears a "closed" notice that may
+    // already have arrived. Called before a failed attempt's connection is
+    // closed on purpose.
+    void forget_connection() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        live_connection_ = nullptr;
+        connection_closed_ = false;
     }
 
     // --- Called by the main thread -----------------------------------------
@@ -849,6 +950,7 @@ private:
     std::deque<std::string> inputs_;            // input samples waiting their turn
     bool shutdown_ = false;                     // shutdown message seen?
     bool connection_closed_ = false;            // connection permanently lost?
+    natsConnection* live_connection_ = nullptr; // the connection we rely on (see track_connection)
 };
 
 // ----------------------------------------------------------------------------
@@ -920,8 +1022,8 @@ void on_shutdown_message(natsConnection*, natsSubscription*, natsMsg* message, v
 // Called by NATS once the connection is closed for good (for example after it
 // ran out of reconnection attempts). Without this, the main thread would sleep
 // forever on a dead connection.
-void on_connection_closed(natsConnection*, void* closure) {
-    static_cast<shared_state*>(closure)->post_connection_closed();
+void on_connection_closed(natsConnection* connection, void* closure) {
+    static_cast<shared_state*>(closure)->post_connection_closed(connection);
 }
 
 // ----------------------------------------------------------------------------
@@ -978,35 +1080,99 @@ bool subscribe(natsConnection* connection, natsSubscription*& subscription,
     return true;
 }
 
-// Connects to NATS and subscribes to the three incoming subjects. Only call
-// this after the whole runtime configuration has been checked.
+// Connects to NATS and subscribes to the three incoming subjects, retrying as
+// configured by the "retry" object of the runtime JSON. Only call this after
+// the whole runtime configuration has been checked.
+//
+// Each attempt builds a completely fresh connection and fresh subscriptions. A
+// failed attempt (the connection failed, or one of the three subscriptions
+// did) is cleaned up BEFORE the pause, so retrying never leaks sockets or
+// leaves callbacks attached to an abandoned connection.
 //
 // `model_inbox` and `input_inbox` are the chunk reassemblers of the model and
 // input subjects. NATS keeps raw pointers to them, so the caller must keep
 // them alive longer than `nats` (see main()).
+//
+// Returns true when connected and subscribed, false when all attempts failed.
 bool connect_and_subscribe(const runtime_config& settings, shared_state& state,
                            chunk_inbox& model_inbox, chunk_inbox& input_inbox,
                            nats_resources& nats) {
-    // Connection options let us register the "connection closed" callback.
-    // Each step runs only if the previous one succeeded (status still NATS_OK).
-    natsOptions* options = nullptr;
-    natsStatus status = natsOptions_Create(&options);
-    if (status == NATS_OK) status = natsOptions_SetURL(options, settings.url.c_str());
-    if (status == NATS_OK) status = natsOptions_SetClosedCB(options, on_connection_closed, &state);
-    if (status == NATS_OK) status = natsConnection_Connect(&nats.connection, options);
-    natsOptions_Destroy(options);  // the options object is no longer needed
-    if (status != NATS_OK) {
-        std::cerr << "NATS connection failed: " << natsStatus_GetText(status) << '\n';
-        return false;
+    // The pause between attempts is capped at one hour. Without a cap, a huge
+    // number in the JSON would wrap around into a negative duration (and the
+    // program would not pause at all) or overflow inside the clock code.
+    constexpr std::uint64_t max_retry_delay_ms = 3'600'000;
+    const std::uint64_t delay_ms = std::min(settings.retry_delay_ms, max_retry_delay_ms);
+    if (delay_ms != settings.retry_delay_ms) {
+        std::clog << "warning: retry.delay_ms " << settings.retry_delay_ms
+                  << " is too large; using " << delay_ms << " ms instead\n";
     }
 
-    // `&&` stops at the first failure, so we never subscribe after an error.
-    return subscribe(nats.connection, nats.model, settings.model_subject,
-                     on_model_message, &model_inbox, settings.model_pending_bytes, "model") &&
-           subscribe(nats.connection, nats.input, settings.input_subject,
-                     on_input_message, &input_inbox, settings.input_pending_bytes, "input") &&
-           subscribe(nats.connection, nats.shutdown, settings.shutdown_subject,
-                     on_shutdown_message, &state, 0, "shutdown");
+    for (std::uint64_t attempt = 1; attempt <= settings.retry_attempts; ++attempt) {
+        // Connection options let us register the "connection closed"
+        // callback. Each step runs only if the previous one succeeded (status
+        // still NATS_OK).
+        natsOptions* options = nullptr;
+        natsStatus status = natsOptions_Create(&options);
+        if (status == NATS_OK) status = natsOptions_SetURL(options, settings.url.c_str());
+        if (status == NATS_OK) status = natsOptions_SetClosedCB(options, on_connection_closed, &state);
+        if (status == NATS_OK) {
+            status = natsConnection_Connect(&nats.connection, options);
+            if (status == NATS_OK) {
+                // Tell the shared state which connection we now rely on, so a
+                // close notice about it is treated as a real problem.
+                state.track_connection(nats.connection);
+            }
+        }
+        natsOptions_Destroy(options);  // the options object is no longer needed
+
+        bool attempt_succeeded = false;
+        if (status != NATS_OK) {
+            std::cerr << "NATS attempt " << attempt << " of " << settings.retry_attempts
+                      << " failed: " << natsStatus_GetText(status) << '\n';
+        } else {
+            // `&&` stops at the first failure, so we never subscribe after an
+            // error. subscribe() has already printed the reason on failure.
+            attempt_succeeded =
+                subscribe(nats.connection, nats.model, settings.model_subject,
+                          on_model_message, &model_inbox, settings.model_pending_bytes, "model") &&
+                subscribe(nats.connection, nats.input, settings.input_subject,
+                          on_input_message, &input_inbox, settings.input_pending_bytes, "input") &&
+                subscribe(nats.connection, nats.shutdown, settings.shutdown_subject,
+                          on_shutdown_message, &state, 0, "shutdown");
+            if (!attempt_succeeded) {
+                std::cerr << "NATS attempt " << attempt << " of " << settings.retry_attempts
+                          << " failed while subscribing\n";
+            }
+        }
+
+        if (attempt_succeeded) {
+            std::clog << "connected to NATS on attempt " << attempt << '\n';
+            return true;
+        }
+
+        // This attempt failed: tear down whatever got built.
+        if (nats.connection != nullptr) {
+            // Stop tracking it FIRST. Closing it makes NATS send a "connection
+            // closed" notice, and that notice must not be mistaken for a lost
+            // connection. This also clears any notice that already arrived.
+            state.forget_connection();
+            natsConnection_Close(nats.connection);
+            natsConnection_Destroy(nats.connection);
+            nats.connection = nullptr;
+        }
+        natsSubscription_Destroy(nats.model);
+        natsSubscription_Destroy(nats.input);
+        natsSubscription_Destroy(nats.shutdown);
+        nats.model = nullptr;
+        nats.input = nullptr;
+        nats.shutdown = nullptr;
+
+        // Pause before the next attempt (but not after the last one).
+        if (attempt < settings.retry_attempts) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        }
+    }
+    return false;
 }
 
 // ----------------------------------------------------------------------------
@@ -1172,10 +1338,14 @@ int main(int argc, char* argv[]) {
     chunk_inbox input_inbox(state, settings.max_input_bytes);  // reassembles input chunks
     nats_resources nats;
 
-    // Step 3: connect only after the complete runtime configuration has been
-    // checked. Connecting BEFORE the startup model is loaded means inputs that
+    // Step 3: connect (retrying as configured by the "retry" object) only after
+    // the complete runtime configuration has been checked. Connecting BEFORE the startup model is loaded means inputs that
     // arrive during a slow load are queued instead of being lost.
-    if (!connect_and_subscribe(settings, state, model_inbox, input_inbox, nats)) return 1;
+    if (!connect_and_subscribe(settings, state, model_inbox, input_inbox, nats)) {
+        std::cerr << "unable to connect to NATS after " << settings.retry_attempts
+                  << " attempts\n";
+        return 1;
+    }
 
     // Step 4: optional startup model. Failure is logged inside
     // load_model_file() and leaves `initial` empty; it never stops the program.
