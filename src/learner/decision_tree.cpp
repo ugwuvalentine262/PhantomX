@@ -647,7 +647,12 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
 
     // The root branch holds all training samples. true_branch is false so
     // apply()/undo() leave the state untouched for the root.
-    branch branch{.samples = std::move(samples), .true_branch = false};
+    branch branch{
+        .samples = std::move(samples),
+        .common_elements = {},
+        .args = {},
+        .true_branch = false
+    };
 
     // Build the tree. The returned node index of the root is always 0, so it
     // is discarded.

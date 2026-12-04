@@ -18,8 +18,9 @@
 //  The header (struct `header` below) holds:
 //
 //      transfer_id  8 bytes  identifies ONE payload; all its chunks share it.
-//                            It is a timestamp, so a later payload gets a
-//                            larger id than an earlier one.
+//                            It is a process-local sequence number, so each
+//                            later payload gets a larger id than an earlier
+//                            one.
 //      total_size   8 bytes  size in bytes of the WHOLE payload
 //      magic        4 bytes  the letters "PXCH"; lets the receiver recognise
 //                            and ignore messages that are not chunks
@@ -80,10 +81,10 @@
 
 #include <algorithm>  // std::min
 #include <array>      // std::array (the CRC lookup table)
-#include <chrono>     // std::chrono::system_clock (source of transfer ids)
 #include <cstddef>    // std::size_t
 #include <cstdint>    // fixed-size integers such as std::uint32_t
 #include <cstring>    // std::memcpy, std::memcmp
+#include <atomic>     // std::atomic (thread-safe transfer ID sequence)
 #include <iostream>   // std::cerr (diagnostics)
 #include <map>        // std::map (open transfers, keyed by transfer id)
 #include <optional>   // std::optional ("a value that may be absent")
@@ -162,9 +163,15 @@ inline natsStatus publish(natsConnection* connection, const std::string& subject
     if (count > 0xFFFFFFFFu) return NATS_INVALID_ARG;  // index field is 32 bits
 
     // Everything in the header except `index` is the same for every chunk.
+    // One sequence is shared by every call in this process. Atomicity matters
+    // because callers may publish from multiple threads. IDs intentionally
+    // reset when the process restarts; chunked subjects are documented to have
+    // one publisher, and the receiver only needs IDs to distinguish transfers
+    // that can overlap during the process lifetime.
+    static std::atomic<std::uint64_t> next_transfer_id{1};
+
     header h{};
-    h.transfer_id = static_cast<std::uint64_t>(
-        std::chrono::system_clock::now().time_since_epoch().count());
+    h.transfer_id = next_transfer_id.fetch_add(1, std::memory_order_relaxed);
     h.total_size = payload.size();
     std::memcpy(h.magic, "PXCH", 4);
     h.count = static_cast<std::uint32_t>(count);
