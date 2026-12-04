@@ -47,7 +47,7 @@
 #include <map>
 #include <vector>
 
-#include <configuration.hpp>
+#include <dataset.hpp>
 #include <decision_tree.hpp>
 
 namespace PhantomX {
@@ -72,7 +72,7 @@ struct decision_tree::thinker {
     // ------------------------------------------------------------------------
     //
     // Canonical key for a predicted label combination. Each populated slot is
-    // intended to hold the FNV-1a hash of a key from `config::y`; unused slots
+    // intended to hold the FNV-1a hash of a key from `Dataset::schema::y`; unused slots
     // contain UINT64_MAX as a sentinel value.
     //
     // The fixed eight-slot representation matches the maximum number of
@@ -133,26 +133,26 @@ struct decision_tree::thinker {
         // If several labels have the same highest score, they are all treated
         // as top predictions and any of them makes this function return true.
         //
-        // IMPORTANT: `dataset::sample::y` and `label::args` use different
+        // IMPORTANT: `Dataset::samples::sample::y` and `label::args` use different
         // representations of a label:
         //
         //   dataset sample.y[target]
-        //       is a uint16 ID (an index into `_config.y`), while
+        //       is a uint16 ID (an index into `_schema.y`), while
         //
         //   label.args[target]
         //       is the 64-bit hash stored by that configuration group.
         //
         // `top()` performs the required conversion from each dataset ID to
-        // `_config.y[id].hash` before comparing the expected dataset label to
+        // `_schema.y[id].hash` before comparing the expected dataset label to
         // the prediction map. Passing `_y` directly is therefore supported;
         // callers must not convert it to hashes themselves.
         //
         // The function returns false when there are no predictions, the
         // configuration is invalid, the configuration has more than eight
-        // argument groups, a target ID is outside `_config.y`, or the expected
+        // argument groups, a target ID is outside `_schema.y`, or the expected
         // label is not present among the highest-scoring predictions.
         bool top(const std::uint16_t (&_y)[8],
-                 const config& _config) const;
+                 const Dataset::schema& _schema) const;
 
         // Removes all predicted labels and weights. The result remains valid
         // and reusable after this call.
@@ -210,7 +210,7 @@ private:
 
     // Feature/target grouping used to interpret node split indexes and leaf
     // coordinates. The thinker does not own this object.
-    const config& config_;
+    const Dataset::schema& config_;
 
     // ------------------------------------------------------------------------
     // Prediction limit
@@ -231,7 +231,7 @@ public:
 
     // Binds the thinker to an existing trained model and its configuration.
     // Both references must remain valid for the thinker's entire lifetime.
-    thinker(const decision_tree& _model, const config& _config);
+    thinker(const decision_tree& _model, const Dataset::schema& _schema);
 
     // Sets the maximum number of labels a prediction may produce.
     //

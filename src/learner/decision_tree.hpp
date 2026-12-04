@@ -31,7 +31,7 @@
 #define DECISION_TREE_LEARNER
 
 #include <decision_tree.hpp>  // declares `decision_tree` (nodes, leafs, ...)
-#include <configuration.hpp>  // declares `config` (feature grouping data)
+#include <dataset.hpp>        // declares Dataset::schema and Dataset::samples
 #include <nlohmann/json.hpp>
 
 #include "dataset.hpp"
@@ -149,7 +149,7 @@ struct decision_tree::learner {
             // marked as no longer being a leaf. `_b_index` is the position of
             // `_b` in the decision path; `parent` is set to it only if `_b`
             // was a leaf (-1 otherwise).
-            group(const config::group& _a, group& _b, int _b_index);
+            group(const Dataset::schema::group& _a, group& _b, int _b_index);
 
             // Constructor.
             // Initializes the group from a set of indexes.
@@ -170,7 +170,7 @@ struct decision_tree::learner {
         // Updates the current state with respect to the given parameters:
         // records the effect of applying `_split`, for the samples in
         // `_branch`.
-        void apply(const config& _config, const split& _split, const branch& _branch);
+        void apply(const Dataset::schema& _schema, const split& _split, const branch& _branch);
 
         // Retracts a split that was previously applied to the state. The
         // state returns to exactly what it was before the split was applied.
@@ -178,7 +178,7 @@ struct decision_tree::learner {
 
         // Constructor.
         // Initializes the state from a dataset.
-        state(const dataset& _dataset);
+        state(const Dataset::samples& samples);
     };
 
     // ------------------------------------------------------------------------
@@ -187,11 +187,11 @@ struct decision_tree::learner {
 
     // Read-only reference to the dataset used to train the model.
     // The dataset must outlive the learner.
-    const dataset& dataset_;
+    const Dataset::samples& dataset_;
 
     // Feature grouping/configuration data (read-only reference).
     // The config must outlive the learner.
-    const config& config_;
+    const Dataset::schema& config_;
 
     // The weights of all samples in the dataset.
     // The caller of the constructor already ensures all samples
@@ -360,7 +360,7 @@ public:
     // Constructor.
     // Initializes the learner with a dataset and a configuration/grouping of
     // the attributes and features, as well as the per-sample weights.
-    learner(const dataset&, const config&, const weights&);
+    learner(const Dataset::samples& samples, const Dataset::schema& _schema, const weights&);
 };
 
 } // namespace PhantomX

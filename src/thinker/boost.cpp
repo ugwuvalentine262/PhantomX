@@ -21,9 +21,9 @@ namespace PhantomX {
 // are intentionally non-owning; the caller must keep both inputs alive. The
 // constructor performs no model validation because the decision-tree thinker
 // handles structural and traversal validation when each tree is predicted.
-boost::thinker::thinker(const boost& _model, const config& _config)
+boost::thinker::thinker(const boost& _model, const Dataset::schema& _schema)
     : model_(_model),
-      config_(_config) {}
+      config_(_schema) {}
 
 // ----------------------------------------------------------------------------
 // boost::thinker::predict(input)

@@ -286,7 +286,7 @@
 
 #include <boost.hpp>           // the boosting MODEL: the class we read a serialized model into and predict with
                                // (<angle brackets> = searched for on the compiler's include paths)
-#include <configuration.hpp>   // PhantomX::config
+#include <dataset.hpp>         // PhantomX::Dataset::schema
 
 #include "boost.hpp"           // a DIFFERENT file with the same name: the boosting LEARNING ALGORITHM
                                // (the training side). "Quotes" make the compiler look next to this
@@ -298,7 +298,8 @@ namespace {
 
 using json = nlohmann::json;      // shorter name for the JSON type
 using PhantomX::boost;            // lets us write `boost` for PhantomX::boost (the boosting MODEL)
-using PhantomX::config;           // lets us write `config` for PhantomX::config
+using PhantomX::Dataset::schema;  // static feature/label mapping
+using config = schema;             // local name for the loaded static schema
 using PhantomX::indexes;          // the sorted feature-index vector type
 
 // ----------------------------------------------------------------------------

@@ -53,7 +53,7 @@ struct boost::thinker {
     // Binds the thinker to a trained ensemble and its feature configuration.
     // Neither argument is copied or owned. Both references must remain valid
     // for the entire lifetime of this thinker and during every prediction.
-    thinker(const boost& _model, const config& _config);
+    thinker(const boost& _model, const Dataset::schema& _schema);
 
     // ------------------------------------------------------------------------
     // Prediction
@@ -79,7 +79,7 @@ private:
     // Non-owning reference to the configuration shared by all trees in this
     // model. It must describe the same feature/target layout used during
     // training.
-    const config& config_;
+    const Dataset::schema& config_;
 };
 
 } // namespace PhantomX

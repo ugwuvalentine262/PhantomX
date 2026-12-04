@@ -1,8 +1,8 @@
 {
   "mode": "offline",
-  "config": "samples/configuration.json",
-  "trainset": "samples/dataset.json",
-  "testset": "samples/dataset.json",
+  "schema": "samples/schema.json",
+  "trainset": "samples/samples.json",
+  "testset": "samples/samples.json",
   "model": "samples/model.bin",
   "hyperparameters": {
     "max_features": "default",

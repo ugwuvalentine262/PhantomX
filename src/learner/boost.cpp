@@ -43,10 +43,10 @@ namespace PhantomX {
 //     min_accuracy_      = 0.5
 //
 // `ensemble_` starts out empty; it is filled in by `learn()`.
-boost::learner::learner(const dataset& _dataset,
-                        const config& _config)
-    : dataset_(_dataset),
-      config_(_config)
+boost::learner::learner(const Dataset::samples& samples,
+                        const Dataset::schema& _schema)
+    : dataset_(samples),
+      config_(_schema)
 {
 }
 

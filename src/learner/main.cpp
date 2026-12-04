@@ -60,7 +60,7 @@
 //
 //  OFFLINE MODE (files in, files out)
 //  ----------------------------------
-//  Required: "config" (data configuration file) and "model" (model file).
+//  Required: "schema" (static dataset schema file) and "model" (model file).
 //  Optional: "trainset" and "testset" (dataset files), "log" and "report".
 //  At least one of trainset and testset must be given; both may be given.
 //
@@ -86,12 +86,12 @@
 //  sizes in bytes, see below). Optional: "log".
 //
 //    * dataset_host: the subject we LISTEN on. A payload there holds
-//          [data configuration JSON][dataset JSON]
+//          [schema JSON][samples JSON]
 //      glued together. The first JSON document initializes the config, the
 //      second one is the dataset. The payload arrives as a chunked transfer
 //      (see CHUNKED TRANSFERS below).
 //    * model_host: the subject we PUBLISH on. After training we send
-//          [data configuration JSON][serialized boost model]
+//          [schema JSON][serialized boost model]
 //      which is exactly the layout the PhantomX-thinker expects. It is sent
 //      as a chunked transfer (see CHUNKED TRANSFERS below).
 //    * shutdown: a message with ANY payload (even an empty one) stops the
@@ -252,7 +252,7 @@
 //
 //  {
 //    "mode": "offline",
-//    "config": "configuration.json",
+//    "schema": "schema.json",
 //    "trainset": "trainset.json",
 //    "testset": "testset.json",
 //    "model": "model.bin",
@@ -295,7 +295,7 @@
 //    "log": null
 //  }
 //
-//  DATA CONFIGURATION (offline "config" file, and the first half of every
+//  DATASET SCHEMA (offline "schema" file, and the first half of every
 //  online dataset message):
 //
 //  {
@@ -342,8 +342,7 @@
 
 #include <boost.hpp>           // the boosting MODEL: the trained model and its binary read/write API
                                // (<angle brackets> = searched for on the compiler's include paths)
-#include <configuration.hpp>   // PhantomX::config (feature/label mapping and goal_id)
-#include <dataset.hpp>         // PhantomX::dataset (the validated samples)
+#include <dataset.hpp>         // PhantomX::Dataset::schema and ::samples
 
 #include "boost.hpp"           // a DIFFERENT file with the same name: the boosting LEARNING ALGORITHM
                                // (the training side). "Quotes" make the compiler look next to this
@@ -355,8 +354,10 @@ namespace {
 
 using json = nlohmann::json;      // shorter name for the JSON type
 using PhantomX::boost;            // lets us write `boost` for PhantomX::boost (the boosting MODEL)
-using PhantomX::config;           // lets us write `config` for PhantomX::config
-using PhantomX::dataset;          // lets us write `dataset` for PhantomX::dataset
+using PhantomX::Dataset::schema;  // static feature/label mapping and goal_id
+using PhantomX::Dataset::samples; // validated dynamic sample records
+using config = schema;             // local compatibility name for schema helpers
+using dataset = samples;            // local compatibility name for sample helpers
 
 // ----------------------------------------------------------------------------
 //  Runtime configuration (the JSON file given on the command line)
@@ -401,7 +402,7 @@ struct runtime_config {
     hyperparameters parameters;
 
     // Offline-only settings.
-    std::string configuration_file;                 // data configuration file
+    std::string configuration_file;                 // static dataset schema file
     std::string model_file;                         // where the model is saved or loaded
     std::optional<std::string> trainset_file;       // empty = no training
     std::optional<std::string> testset_file;        // empty = no testing
@@ -728,10 +729,10 @@ bool read_runtime_config(const std::string& path, runtime_config& result,
 
         // ---------------------------- offline ----------------------------
         if (result.selected_mode == mode::offline) {
-            // "config" and "model" are always needed. The three others are
+            // "schema" and "model" are always needed. The three others are
             // optional, but at least one of trainset/testset must exist, or
             // there would be nothing useful to do.
-            if (!read_required_string(root, "config", result.configuration_file, error) ||
+            if (!read_required_string(root, "schema", result.configuration_file, error) ||
                 !read_required_string(root, "model", result.model_file, error) ||
                 !read_optional_string(root, "trainset", result.trainset_file, error) ||
                 !read_optional_string(root, "testset", result.testset_file, error) ||
@@ -936,7 +937,7 @@ bool apply_hyperparameters(const hyperparameters& values,
 // `delete` by hand and cannot leak memory. A null unique_ptr is how the
 // functions below say "that failed".
 
-// Loads the data configuration from a file. The `config` constructor reports
+// Loads the static dataset schema from a file. The `schema` constructor reports
 // detailed structural problems itself and leaves an invalid object behind;
 // this wrapper adds the file name to the picture.
 std::unique_ptr<config> load_config_file(const std::string& path) {
@@ -972,7 +973,7 @@ std::unique_ptr<dataset> load_dataset_file(const std::string& path,
 }
 
 // Saves a model to a file. Offline model files contain ONLY the serialized
-// boost; the data configuration stays in its own file and remains the source
+// boost; the dataset schema stays in its own file and remains the source
 // of goal_id and the feature/label mapping.
 bool write_model_file(const std::string& path, const boost& model) {
     // Binary mode so no bytes are altered; `trunc` empties any old content.
@@ -1510,7 +1511,7 @@ bool connect_online(const runtime_config& settings, online_state& state,
 // ----------------------------------------------------------------------------
 
 // Decodes one dataset message. The payload is two JSON documents glued
-// together: [data configuration][dataset].
+// together: [schema][samples].
 //
 // On success `configuration_json` holds the configuration text as JSON (we
 // need it again when publishing), `configuration` is the built config object
@@ -1527,7 +1528,7 @@ bool load_online_dataset(const std::string& payload,
         // the stream positioned right after it, at the start of the dataset.
         stream >> configuration_json;
         if (stream.fail() || !configuration_json.is_object()) {
-            std::cerr << "received dataset has an invalid configuration JSON prefix\n";
+            std::cerr << "received dataset has an invalid schema JSON prefix\n";
             return false;
         }
 
@@ -1644,7 +1645,7 @@ dataset_outcome handle_dataset(const std::string& payload,
             return dataset_outcome::dropped;
         }
 
-        // Step 4: the outgoing message is [configuration JSON][model bytes],
+        // Step 4: the outgoing message is [schema JSON][model bytes],
         // the layout the PhantomX-thinker reads. The configuration is sent
         // back as received, so goal_id travels with the model.
         const std::string message = configuration_json.dump() + model_stream.str();

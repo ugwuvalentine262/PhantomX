@@ -29,8 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include <boost.hpp>           // declares `boost` (ensemble, serialization, ...)
-#include <dataset.hpp>         // declares `dataset`, `indexes`, `coordinates`
-#include <configuration.hpp>   // declares `config` (feature grouping data)
+#include <dataset.hpp>         // declares Dataset::samples and Dataset::schema
 #include <decision_tree.hpp>   // declares `decision_tree` and its learner
 
 namespace PhantomX {
@@ -48,11 +47,11 @@ class boost::learner {
 
     // Read-only reference to the dataset used to train the model.
     // The dataset must outlive the learner.
-    const dataset& dataset_;
+    const Dataset::samples& dataset_;
 
     // Feature grouping/configuration data (read-only reference).
     // The config must outlive the learner.
-    const config& config_;
+    const Dataset::schema& config_;
 
     // -------- Hyper-parameters ------- //
 
@@ -108,9 +107,9 @@ public:
     // Initializes the learner with a dataset and feature configuration. The
     // configuration carries the goal identifier.
     //
-    // `_dataset` and `_config` are stored by reference and must outlive the
+    // `samples` and `_schema` arguments are stored by reference and must outlive the
     // learner.
-    learner(const dataset& _dataset, const config& _config);
+    learner(const Dataset::samples& samples, const Dataset::schema& _schema);
 
     // ------------------------------------------------------------------------
     // Hyper-parameter setters

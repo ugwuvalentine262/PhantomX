@@ -38,8 +38,10 @@ namespace PhantomX {
 
 // Forward declarations
 class decision_tree;
-class configuration;
-class dataset;
+namespace Dataset {
+class schema;
+class samples;
+}
 
 // ----------------------------------------------------------------------------
 // boost
@@ -77,7 +79,7 @@ struct boost {
         float accuracy = 0.0f;
 
         // Every sample that was not classified correctly. The `sample` field
-        // is an index into dataset::samples; `error_weight` is the difference
+        // is an index into Dataset::samples; `error_weight` is the difference
         // between the highest predicted score and the score of the sample's
         // actual label.
         std::vector<misclassified_sample> misclassified;
@@ -114,8 +116,8 @@ public:
     // Evaluation
     // ------------------------------------------------------------------------
 
-    // Evaluates the ensemble against every sample in `_dataset` using
-    // `_config` to interpret the sample's compact target IDs.
+    // Evaluates the ensemble against every sample in `samples` using
+    // `_schema` to interpret the sample's compact target IDs.
     //
     // For each sample, the ensemble's prediction result is checked with
     // `decision_tree::thinker::result::top()`. That method converts
@@ -123,7 +125,7 @@ public:
     // and accepts every label tied for the highest score.
     //
     // The returned accuracy is certainty-weighted: it is the sum of
-    // `dataset::sample::certainty` for correctly classified samples divided by
+        // `Dataset::samples::sample::certainty` for correctly classified samples divided by
     // the sum of certainty for every sample. For each incorrect sample,
     // `error_weight` is the highest prediction score (the misclassified
     // weight) minus the score of the actual label, or the highest score minus
@@ -131,8 +133,8 @@ public:
     //
     // Invalid or empty inputs produce a default eval result with zero
     // accuracy and no misclassified samples.
-    eval evaluate(const dataset& _dataset,
-                  const configuration& _config) const;
+    eval evaluate(const Dataset::samples& samples,
+                  const Dataset::schema& _schema) const;
 
     // ------------------------------------------------------------------------
     // Serialization

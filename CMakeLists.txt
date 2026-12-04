@@ -125,7 +125,6 @@ message(STATUS "PhantomX: NATS target = cnats::nats_static")
 # -----------------------------------------------------------------------------
 
 set(PHANTOMX_COMMON_SOURCES
-    src/configuration.cpp
     src/dataset.cpp
     src/decision_tree.cpp
     src/boost.cpp

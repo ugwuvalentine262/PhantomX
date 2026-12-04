@@ -66,9 +66,9 @@ On non-Windows systems, the executable names do not include `.exe`.
 
 The [`samples`](samples) directory contains working starting points:
 
-- [`configuration.json`](samples/configuration.json): feature groups, label
+- [`schema.json`](samples/schema.json): feature groups, label
   groups, target arguments, and `goal_id`.
-- [`dataset.json`](samples/dataset.json): sample training/testing data.
+- [`samples.json`](samples/samples.json): sample training/testing data.
 - [`learner-offline.json`](samples/learner-offline.json): offline learner
   runtime configuration.
 - [`learner-online.json`](samples/learner-online.json): online learner runtime
@@ -84,7 +84,7 @@ The learner requires exactly one runtime configuration file.
 
 ### Offline mode
 
-Offline mode reads the data configuration and datasets from files. With the
+Offline mode reads the dataset schema and samples from files. With the
 provided sample configuration:
 
 ```sh
@@ -141,13 +141,13 @@ shutdown subjects, and publishes trained models to the model subject:
 Dataset payloads contain:
 
 ```text
-[configuration JSON][dataset JSON]
+[schema JSON][samples JSON]
 ```
 
 Published model payloads contain:
 
 ```text
-[configuration JSON][serialized boost model]
+[schema JSON][serialized boost model]
 ```
 
 Both travel as chunked transfers (see [Large payloads](#large-payloads-chunked-transfers)),
@@ -183,7 +183,7 @@ configured shutdown subject stops it successfully.
 ## Configuration notes
 
 The learner and thinker runtime configurations are separate from the data
-configuration. The data configuration must contain:
+configuration. The dataset schema must contain:
 
 ```json
 {

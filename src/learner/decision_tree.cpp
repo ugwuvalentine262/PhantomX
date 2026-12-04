@@ -295,12 +295,12 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
 //
 // Only the left ("true") branch changes the state: its samples are narrowed
 // down to the group obtained by intersecting the group at path position
-// `_split.index` with the feature group `_config.x[_split.group]`. Samples in
+// `_split.index` with the feature group `_schema.x[_split.group]`. Samples in
 // the right ("false") branch keep their current paths, so nothing is done.
 //
 // Precondition: every sample's path must have more than `_split.index`
 // entries.
-void decision_tree::learner::state::apply(const config& _config,
+void decision_tree::learner::state::apply(const Dataset::schema& _schema,
                                           const decision_tree::learner::split& _split,
                                           const branch& _branch) {
     // Right branch (and the root, which has true_branch == false): no change.
@@ -312,7 +312,7 @@ void decision_tree::learner::state::apply(const config& _config,
     // intersection of the feature group (a) with the group being split (b).
     for (auto& i : _branch.samples) {
         auto& p = paths.at(i);
-        auto& a = _config.x.at(_split.group);
+        auto& a = _schema.x.at(_split.group);
         auto& b = p.at(_split.index);
 
         // The new group's constructor marks `b` as no longer being a leaf and
@@ -357,9 +357,9 @@ void decision_tree::learner::state::undo(const branch& _branch) {
 //
 // Every sample starts with a path that holds a single group: the sample's own
 // attribute set (`sample.x`).
-decision_tree::learner::state::state(const dataset& _dataset) {
-    paths.reserve(_dataset.size());
-    for (auto& sample : _dataset.samples) {
+decision_tree::learner::state::state(const Dataset::samples& samples) {
+    paths.reserve(samples.size());
+    for (auto& sample : samples.instances) {
         paths.emplace_back(decision_path{group(sample.x)});
     }
 }
@@ -379,7 +379,7 @@ decision_tree::learner::state::state(const dataset& _dataset) {
 // -1), so undo() knows whether it must make `_b` a leaf again. The check on
 // `_b.leaf` happens in the initializer list, before the body marks `_b` as a
 // non-leaf.
-decision_tree::learner::state::group::group(const config::group& _a,
+decision_tree::learner::state::group::group(const Dataset::schema::group& _a,
                                             decision_tree::learner::state::group& _b,
                                             int _b_index)
     : parent(_b.leaf ? _b_index : -1),
@@ -679,9 +679,9 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
 // configuration/grouping of the attributes and features. The hyper-parameters
 // keep their defaults (constraints disabled, growth_ = 2.5) until set through
 // the set_* functions below.
-decision_tree::learner::learner(const dataset& _dataset, const config& _config, const weights& _weights)
-    : dataset_(_dataset),
-      config_(_config),
+decision_tree::learner::learner(const Dataset::samples& samples, const Dataset::schema& _schema, const weights& _weights)
+    : dataset_(samples),
+      config_(_schema),
       weights_(_weights) {}
 
 // ============================================================================
