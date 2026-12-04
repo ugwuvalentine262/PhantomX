@@ -1036,7 +1036,7 @@ samples::samples(std::istream& _is, const schema& _schema) {
             // (`x.size()` equals `sample.x.size()` here.)
             for (std::size_t j = 1; j < x.size(); ++j) {
                 if (sample.x[j - 1] == sample.x[j]) {
-                    throw ValidationError(where + ", duplicate target values.");
+                    throw ValidationError(where + ", duplicate feature indexes.");
                 }
             }
 
