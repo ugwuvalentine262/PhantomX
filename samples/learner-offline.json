@@ -3,7 +3,7 @@
   "schema": "samples/schema.json",
   "trainset": "samples/samples.json",
   "testset": "samples/samples.json",
-  "model": "samples/model.bin",
+  "model": "model.bin",
   "hyperparameters": {
     "max_features": "default",
     "min_samples_leaf": "default",
@@ -13,5 +13,5 @@
     "min_accuracy": "default"
   },
   "log": null,
-  "report": "samples/learner-report.json"
+  "report": "learner-report.json"
 }
