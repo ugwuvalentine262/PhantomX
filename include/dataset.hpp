@@ -8,8 +8,23 @@
 //                       the goal identifier.
 //    Dataset::samples - validated records interpreted using a schema.
 //
-//  The validation and indexing rules are unchanged from the former
-//  the former configuration and dataset implementations.
+//  The two types are independent halves of one input:
+//
+//    - a `schema` describes WHAT can appear: the label keys ("y"), how labels
+//      are grouped into target arguments ("args"), and the goal;
+//    - `samples` holds the concrete training records. Their labels are
+//      checked against the schema's "y" keys, but their attribute indices
+//      (`sample::x`) are NOT related to the index lists stored in
+//      `schema::x` and are never checked against them.
+//
+//  Everything is declared here and implemented in dataset.cpp. There is no
+//  separate schema.cpp or samples.cpp.
+//
+//  Behavioural note: the validation and indexing rules are those of the
+//  former, separate configuration and dataset implementations, with one
+//  deliberate change: every inner list of `schema::args` is now stored sorted
+//  ascending (see `schema::args_space`). That does not change what the
+//  program does with the lists.
 // ============================================================================
 
 #ifndef DATASET_HPP
@@ -18,13 +33,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <istream>
-#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include <nlohmann/json.hpp>
 #include <indexes.hpp>
 
 namespace PhantomX::Dataset {
@@ -33,12 +46,13 @@ namespace PhantomX::Dataset {
 // ValidationError
 //
 // Exception type used for all semantic (structural/value) validation
-// failures during schema loading. Derives from std::runtime_error so
+// failures during schema and samples loading. Derives from std::runtime_error so
 // callers that already catch std::runtime_error do not need to change.
 //
-// Note: it is thrown and caught INSIDE the `schema` constructor; it
-// never propagates out of it. It is exposed so that the validation helpers
-// in schema.cpp (and any tests of them) can share one type.
+// Note: it is thrown and caught INSIDE the `schema` and `samples`
+// constructors; it never propagates out of either of them. It is exposed so
+// that the validation helpers in dataset.cpp (and any tests of them) can
+// share one type.
 // ----------------------------------------------------------------------------
 class ValidationError : public std::runtime_error {
 public:
@@ -68,11 +82,11 @@ struct schema {
     //
     // Portability note: the hash is a standard 64-bit FNV-1a (offset basis
     // 14695981039346656037, prime 1099511628211, bytes read as unsigned
-    // char), implemented privately in schema.cpp. It is fully
+    // char), implemented privately in dataset.cpp. It is fully
     // specified and uses a fixed width, so the same key always produces the
     // same hash on every platform and in every run.
     // Group order, and therefore the IDs returned by `id()`, depends only on
-    // the set of keys. IDs are still NOT stable across configurations that
+    // the set of keys. IDs are still NOT stable across schemas that
     // have different key sets.
     // ------------------------------------------------------------------------
     struct group {
@@ -103,8 +117,17 @@ struct schema {
     // The sorted collection of feature groups.
     using groups = std::vector<group>;
 
-    // The `args` table: for each logical target group, the ordered list of
-    // indices into the sorted "y" vector that derive that target.
+    // The `args` table: for each logical target group, the list of indices
+    // into the sorted "y" vector that derive that target.
+    //
+    // Each inner list is stored sorted ascending, whatever order its keys
+    // were written in inside the JSON. It also never contains a repeat (the
+    // loader rejects a key that appears twice in one inner array), so every
+    // inner list obeys the same "sorted, no repeats" invariant as any other
+    // `indexes`. Sorting does not change the program's behaviour.
+    //
+    // The OUTER order is the order in which the inner arrays were written
+    // in the JSON ("args"[0] first).
     using args_space = std::vector<indexes>;
 
     // ------------------------------------------------------------------------
@@ -145,7 +168,7 @@ public:
     // has no such key.
     //
     // The key is hashed with the same 64-bit FNV-1a hash that is stored in
-    // `group::hash` (an implementation detail of schema.cpp) and
+    // `group::hash` (an implementation detail of dataset.cpp) and
     // looked up by binary search in the
     // hash-sorted `y` vector. Since the key strings are not retained, a
     // key is identified by its hash alone; collisions within "y" are
@@ -155,7 +178,7 @@ public:
     // test membership of arbitrary strings).
     //
     // The ID is the group's position in the hash-sorted `y` vector. It is
-    // stable for a given schema but NOT across configurations
+    // stable for a given schema but NOT across schemas
     // (inserting a key can renumber existing keys). Because `y` is limited
     // to `max_y_groups` entries at load time, the position always fits in
     // 16 bits.
@@ -223,8 +246,10 @@ public:
     //     across different inner arrays are allowed).
     //   - "goal_id" is a non-negative integer representable by uint64_t.
     //   - "args" is stored as `args_space` holding indices into the sorted
-    //     "y" vector, in the order written. (Its stored data is not used
-    //     further by this class.)
+    //     "y" vector. The inner arrays keep the order in which they were
+    //     written, but the indices inside each inner array are stored sorted
+    //     ascending (they never repeat, see above). (Its stored data is not
+    //     used further by this class.)
     //
     // Not detected: a key repeated within one JSON object. The JSON parser
     // keeps only the last occurrence, so the earlier ones are silently
@@ -236,6 +261,16 @@ public:
     //     I/O errors, malformed JSON, validation failures (ValidationError),
     //     any other nlohmann::json or std::exception, and any non-standard
     //     exception.
+    //   - A stream that is ALREADY in a failed state when the constructor
+    //     starts (failbit or badbit set, e.g. a file that could not be
+    //     opened) is rejected up front with a clear message instead of being
+    //     parsed. Only that entry state is checked: the stream flags are not
+    //     a reliable error signal after the JSON parser has run (see
+    //     dataset.cpp), so a failure that happens WHILE reading surfaces as a
+    //     JSON parse error or as an exception from the stream buffer.
+    //   - Exactly one JSON document is read from the stream. Any bytes after
+    //     it are left unread (a serialized model may follow the schema in
+    //     the same stream).
     //   - Each failure writes one diagnostic line to `std::cerr`.
     //   - On failure, `x`, `y` and `args` are all cleared, so
     //     `operator bool()` returns false.
@@ -272,20 +307,27 @@ struct samples {
         // `sample` constructed by hand.
         double certainty = 1.0;
 
-        // The attribute indices describing this sample.
+        // The attribute indices describing this sample: sorted ascending,
+        // no repeats, each in [0, INT_MAX] (the loader sorts them and rejects
+        // repeats and out-of-range values).
+        //
+        // These are plain per-sample indices. They are NOT related to the
+        // index lists held in `schema::x`, and the loader neither checks nor
+        // maps them against that table. The list MAY be empty: a sample with
+        // no attributes is valid.
         indexes x;
 
         // The target codes, one per goal. A slot left at the sentinel
         // value `0xffff` means "no target for this goal".
         //
         // The array is fixed at eight slots, so at most eight goals are
-        // supported per sample (the configuration is responsible for
+        // supported per sample (the schema is responsible for
         // keeping its goal count within that limit). Each code is a
-        // `schema::id()` result, a 16-bit index into the configuration's
+        // `schema::id()` result, a 16-bit index into the schema's
         // sorted "y", with `0xffff` reserved as the "absent" sentinel.
-        // Slots beyond the configuration's goal count therefore keep the
+        // Slots beyond the schema's goal count therefore keep the
         // sentinel value.
-        uint16_t y[8] = {
+        std::uint16_t y[8] = {
             0xffff, 0xffff, 0xffff, 0xffff,
             0xffff, 0xffff, 0xffff, 0xffff
         };
@@ -295,8 +337,8 @@ struct samples {
     // State
     // ------------------------------------------------------------------------
 
-    // The samples that make up the samples. Empty if (and only if) the
-    // samples is not valid.
+    // The loaded samples, in input order. Empty if (and only if) loading
+    // failed (see `operator bool`).
     std::vector<sample> instances;
 
 public:
@@ -305,10 +347,15 @@ public:
     // Validity
     // ------------------------------------------------------------------------
 
-    // Boolean type-cast operator. Returns true iff the samples is not
-    // empty. Because the constructor empties the samples whenever loading
-    // fails, this is equivalent to "the samples was loaded successfully".
-    operator bool() const;
+    // Explicit boolean conversion. Returns true iff `instances` is not
+    // empty. Because the constructor empties `instances` whenever loading
+    // fails, this is equivalent to "the samples were loaded successfully".
+    //
+    // `explicit`, like `schema::operator bool`: it works in conditions
+    // (`if (s)`, `!s`, `s && ...`) and with static_cast<bool>, but it can no
+    // longer convert silently to bool/int elsewhere (`int n = s;` or
+    // `s == 1` do not compile any more).
+    explicit operator bool() const;
 
     // ------------------------------------------------------------------------
     // Access
@@ -320,7 +367,7 @@ public:
     const sample& operator[](std::size_t _index) const;
 
     // Gets the number of samples in the samples.
-    size_t size() const;
+    std::size_t size() const;
 
     // ------------------------------------------------------------------------
     // Construction
@@ -329,17 +376,33 @@ public:
     // Constructor.
     //
     // Loads the samples from the specified input-stream object, with
-    // respect to the specified configuration. The configuration supplies
-    // the number of labels every entry must carry and the mapping from raw
-    // label keys to `sample::y` target codes.
+    // respect to the specified schema. The schema supplies the number of
+    // labels every entry must carry (`schema::args.size()`) and the mapping
+    // from raw label keys to `sample::y` target codes (`schema::id()`).
+    //
+    // Input format: a non-empty JSON array of entries, each entry being
+    //
+    //     [ certainty, [ "label key", ... ], [ attribute index, ... ] ]
+    //
+    //   - certainty: any JSON number in (0, 1] (`1` and `1.0` are both fine);
+    //   - labels: exactly `schema::args.size()` strings, each one a key of
+    //     the schema's "y";
+    //   - attributes: non-negative integers in [0, INT_MAX], without
+    //     repeats, in any order (they are sorted on load). The array MAY be
+    //     empty. They are NOT checked against `schema::x`.
+    //
+    // A stream that is already in a failed state (failbit or badbit set)
+    // when the constructor starts is rejected up front, before anything is
+    // read from it.
     //
     // The stream is taken by reference, so the caller's stream position
     // reflects what was consumed (the whole stream is read).
     //
     // ValidationError is thrown internally for invalid input, caught by the
     // constructor, and reported on `std::cerr`. If loading fails, whether at
-    // the very start or halfway through, the samples is left empty, so
-    // `operator bool()` returns false. No exception escapes the constructor.
+    // the very start or halfway through, `instances` is left empty, so
+    // `operator bool()` returns false. No exception escapes the constructor:
+    // standard exceptions and non-standard ones are all caught and reported.
     samples(std::istream& _is, const schema& _schema);
 
     // Default construction is deleted: a samples must always come from a

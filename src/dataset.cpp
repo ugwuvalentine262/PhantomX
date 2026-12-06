@@ -2,13 +2,53 @@
 //  dataset.cpp
 // ============================================================================
 //
-//  Implements Dataset::schema and Dataset::samples. The former configuration
-//  implementation supplies schema validation; the former dataset
-//  implementation supplies sample loading. No algorithmic behavior changes.
+//  Implements Dataset::schema and Dataset::samples (both declared in
+//  dataset.hpp; there is no separate schema.cpp or samples.cpp).
+//
+//  Layout of this file:
+//    1. file-local helpers (hashing, integer validation, "x"/"y"/"args"
+//       validation) in an anonymous namespace;
+//    2. the `schema` member functions and constructor;
+//    3. two more file-local helpers (certainty and attribute-index parsing);
+//    4. the `samples` member functions and constructor.
+//
+//  History: the former configuration implementation supplied the schema
+//  validation and the former dataset implementation supplied the sample
+//  loading. The rules are unchanged except that every inner list of
+//  `schema::args` is now stored sorted ascending (this does not change what
+//  the program does with it).
+//
+//  Error-reporting convention: every message that is thrown as a
+//  ValidationError (or std::runtime_error) is written WITHOUT an "Error:"
+//  prefix. The catch handlers at the end of each constructor add that prefix
+//  exactly once when they print the message to std::cerr.
 // ============================================================================
 
 #include <dataset.hpp>
-#include <iostream>
+
+// <dataset.hpp> no longer includes nlohmann/json.hpp (its declarations do not
+// use any JSON type), so this file includes it directly. Any other file that
+// used JSON only through <dataset.hpp> must now include it itself.
+#include <nlohmann/json.hpp>
+// Every standard header this file uses is included explicitly. Relying on
+// what <dataset.hpp>, <indexes.hpp> or nlohmann/json.hpp happen to include
+// internally is fragile: it can break when a library is upgraded or when the
+// code is built with a different compiler / standard library.
+#include <algorithm>    // std::sort, std::adjacent_find, std::lower_bound
+#include <cstddef>      // std::size_t
+#include <cstdint>      // std::uint16_t, std::uint64_t, std::int64_t
+#include <exception>    // std::exception
+#include <iostream>     // std::cerr
+#include <iterator>     // std::istreambuf_iterator
+#include <limits>       // std::numeric_limits
+#include <map>          // std::map (hash -> key bookkeeping)
+#include <optional>     // std::optional, std::nullopt
+#include <set>          // std::set (duplicate keys inside one "args" array)
+#include <stdexcept>    // std::runtime_error, std::out_of_range
+#include <string>       // std::string, std::to_string
+#include <string_view>  // std::string_view
+#include <utility>      // std::move
+#include <vector>       // std::vector
 
 // Short alias so the code below reads `json` instead of `nlohmann::json`.
 using json = nlohmann::json;
@@ -357,6 +397,11 @@ int find_group_index(const schema::groups& sorted_y, const std::string& key) {
 //   - No duplicate key strings appear within the same inner array (duplicates
 //     across *different* inner arrays are allowed).
 //
+// In the result, the inner arrays keep their written order, but the indices
+// inside each inner array are sorted ascending. Because repeats within one
+// inner array are rejected, each sorted list also has no repeats, so it
+// satisfies the "sorted, no repeats" invariant of `indexes`.
+//
 // Parameters:
 //   args      the JSON value of the "args" section.
 //   x, y      the raw JSON objects of "x" and "y". Only their KEYS are
@@ -370,8 +415,11 @@ schema::args_space validate_args(
     const json& y,
     const schema::groups& y_groups) {
     // The result: one `indexes` (vector<int>) per inner array, in the same
-    // order as written in the JSON. Order inside each inner array is also
-    // preserved because it is meaningful ("ordered sequence of y keys").
+    // order as the inner arrays are written in the JSON. The indices INSIDE
+    // each inner array are sorted ascending before being stored (see the end
+    // of the per-array loop); the order in which the keys were written is not
+    // kept. That does not change the program's behaviour, and it makes every
+    // stored `indexes` obey the "sorted, no repeats" invariant.
     schema::args_space result;
 
     // ---- Section-level checks ----
@@ -459,6 +507,14 @@ schema::args_space validate_args(
             indices.push_back(find_group_index(y_groups, s));
         }
 
+        // Sort this inner array's indices ascending. They were collected in
+        // the order the keys were written, which carries no meaning for the
+        // program, and a sorted list satisfies the `indexes` invariant.
+        // There are no repeats to worry about: two different keys of "y" have
+        // different hashes, hence different positions, and a key repeated in
+        // this inner array was already rejected by the `seen` check above.
+        std::sort(indices.begin(), indices.end());
+
         // Move (not copy) the finished inner array into the result.
         result.push_back(std::move(indices));
     }
@@ -479,7 +535,7 @@ schema::args_space validate_args(
 // looked up by binary search in the hash-sorted `y` vector.
 //
 // The ID is the group's position in the hash-sorted `y` vector. It is
-// stable for a given schema but NOT across configurations
+// stable for a given schema but NOT across schemas
 // (inserting a key can renumber existing keys). Because the constructor
 // limits `y` to `max_y_groups` (65535) entries, the position always fits in
 // 16 bits without using the reserved 0xffff sentinel, and the cast below
@@ -545,7 +601,7 @@ schema::operator bool() const noexcept {
 //   }
 //
 // Limits: "y" may hold at most `max_y_groups` keys and "args" at most
-// `max_args` inner arrays (see schema.hpp).
+// `max_args` inner arrays (see dataset.hpp).
 //
 // Error handling: this constructor never throws. On any I/O, parse, or
 // validation error, or on any other exception (including non-standard ones),
@@ -564,10 +620,30 @@ schema::schema(std::istream& _is) {
         // its model message contains a JSON schema immediately followed
         // by a serialized boost model in the same istringstream. The old
         // whole-stream read would consume the boost bytes before validation.
-        _is >> root;
-        if (_is.fail()) {
-            throw std::runtime_error("I/O error while reading JSON schema.");
+        // First reject a stream that is ALREADY unusable (failbit or badbit
+        // set: a file that failed to open, an earlier read that went wrong,
+        // ...). nlohmann reads straight from the stream buffer and does not
+        // consult the stream's flags, so without this test such a stream
+        // could still be parsed, or would fail later with a confusing
+        // "unexpected end of input" message. `!_is` is true exactly when
+        // failbit or badbit is set; eofbit alone is not an error here (an
+        // exhausted stream simply ends up as a JSON parse error below).
+        if (!_is) {
+            throw std::runtime_error(
+                "input stream is not readable (failbit or badbit is set).");
         }
+
+        // Parse the next JSON value. Any failure is reported by nlohmann as
+        // an exception (json::parse_error for bad or missing JSON, or
+        // whatever the stream buffer throws), and the handlers at the end of
+        // this constructor print it.
+        //
+        // There is deliberately NO `_is.fail()` / `_is.bad()` test after
+        // this line. nlohmann's stream adapter works on the stream buffer
+        // and resets failbit/badbit when it is done, so those flags say
+        // nothing reliable about the parse. A check placed here would never
+        // fire (dead code) while looking like real protection.
+        _is >> root;
 
         // ---- Step 2: check the root object and required keys ----
         validate_root(root);
@@ -595,6 +671,7 @@ schema::schema(std::istream& _is) {
 
         // ---- Step 5: build and validate "args" ----
         // Needs the finished `y` (not `y_json`) to translate keys to indices.
+        // Each inner list of indices comes back sorted ascending.
         args = validate_args(args_json, x_json, y_json, y);
 
         // Reached only if every entry was accepted. There is no separate
@@ -791,7 +868,8 @@ static std::string read_non_negative_int(const json& value, int& out) {
 //
 // Boolean type-cast operator. Returns true iff the samples is not empty.
 //
-// There is no separate "loaded" flag: the constructor rejects an empty input
+// There is no separate "loaded" flag (the constructor returns early on
+// success instead of setting one): the constructor rejects an empty input
 // and empties `instances` whenever loading fails, so a non-empty samples is
 // exactly a successfully loaded one.
 // ----------------------------------------------------------------------------
@@ -824,22 +902,28 @@ std::size_t samples::size() const {
 // samples::samples  (constructor)
 //
 // Loads the samples from the specified input-stream object, with respect to
-// the specified configuration.
+// the specified schema.
 //
 // Overview of the algorithm:
 //
-//   1. Read the whole stream into a string.
-//   2. Check the configuration, and the stream state.
+//   1. Check that the stream is usable (failbit / badbit not set), then
+//      read the whole stream into a string.
+//   2. Check that the schema is valid.
 //   3. Parse the string as JSON.
 //   4. Validate the document's overall shape (non-empty array).
 //   5. For every entry, validate its shape, convert the certainty ("c"),
 //      convert the labels ("y") into target codes, convert the attribute
-//      indices ("x"), and append the resulting `sample`.
-//   6. Only when every entry was accepted, mark the load as successful.
-//   7. If the load was not successful, for whatever reason and at whatever
-//      point, empty the samples again.
+//      indices ("x"; the list may be empty and is NOT checked against
+//      `schema::x`), and append the resulting `sample`.
+//   6. Only when every entry was accepted, return from the constructor
+//      right away. That early `return` is the one and only success path.
+//   7. Any failure, for whatever reason and at whatever point, lands in one
+//      of the catch handlers instead, falls through to the cleanup code
+//      after them, and empties the samples again.
 //
-// All failures are reported on `std::cerr`; the constructor never throws.
+// All failures are reported on `std::cerr`; the constructor never throws
+// (standard and non-standard exceptions are all caught, see the handlers at
+// the end of the constructor).
 // Because a failure at any point leaves `instances` empty, a samples that
 // tests false never exposes a partially loaded state.
 //
@@ -854,57 +938,76 @@ samples::samples(std::istream& _is, const schema& _schema) {
 
     // The number of labels ("y" strings) every entry must contain.
     //
-    // The configuration is responsible for keeping this within the capacity
-    // of `sample::y` (eight slots), so the label loop below does not check
-    // it again.
+    // The schema is responsible for keeping this within the capacity of
+    // `sample::y` (eight slots; `schema::max_args` enforces that limit when
+    // the schema is loaded), so the label loop below does not check it again.
     const std::size_t k = _schema.args.size();
 
     // The parsed document. Declared outside the `try` for readability only.
     json root;
 
-    // Set to true only once every entry has been accepted. It decides, after
-    // the `try` / `catch` below, whether the instances are kept or discarded.
-    bool loaded = false;
-
     try {
-        // Slurp the entire stream into memory. nlohmann::json parses from a
-        // complete string/iterator range, so the stream is read in one go
-        // (character by character through the stream buffer, which is fast).
-        const std::string content((std::istreambuf_iterator<char>(_is)),
-                                   std::istreambuf_iterator<char>());
-
         // --------------------------------------------------------------------
         // Pre-flight checks
         // --------------------------------------------------------------------
 
-        // An undefined configuration cannot map labels to codes, so there is
-        // no point in going any further.
-        if (!_schema) {
-            throw ValidationError(
-                "Error: specified configuration is not defined.");
+        // Reject a stream that is ALREADY unusable (failbit or badbit set,
+        // e.g. a file that failed to open) before touching it. Without this
+        // the caller would get a misleading "malformed JSON" error for what
+        // is really an unreadable stream. `!_is` is true exactly when
+        // failbit or badbit is set; eofbit alone is not an error here (an
+        // exhausted stream ends up as an empty string, which the JSON parser
+        // rejects with its own message).
+        if (!_is) {
+            throw std::runtime_error(
+                "input stream is not readable (failbit or badbit is set).");
         }
 
-        // Make sure reading the stream did not hit an unrecoverable I/O
-        // error (`badbit`). Note that `failbit` / `eofbit` are expected after
-        // reading to the end of the stream, so only `bad()` is meaningful
-        // here.
-        if (_is.bad()) {
-            throw std::runtime_error("failed while reading samples from istream.");
+        // Slurp the entire stream into memory. nlohmann::json parses from a
+        // complete string/iterator range, so the stream is read in one go
+        // (character by character through the stream buffer, which is fast).
+        //
+        // There is deliberately NO stream-flag test after this read. An
+        // `std::istreambuf_iterator` works directly on the stream buffer and
+        // never updates the stream's own flags, so `_is.bad()` / `_is.fail()`
+        // would still report "fine" whatever happened while reading. (The old
+        // `_is.bad()` check here could therefore never fire.) The whole
+        // stream is consumed, as documented in dataset.hpp.
+        //
+        // `content` is deliberately NOT const: it is released right after
+        // parsing (see below) so the raw text does not stay in memory next to
+        // the parsed tree and `instances`.
+        std::string content((std::istreambuf_iterator<char>(_is)),
+                             std::istreambuf_iterator<char>());
+
+        // An invalid schema cannot map labels to codes, so there is no point
+        // in going any further. (This check comes after the read on purpose:
+        // the caller's stream is consumed either way.)
+        if (!_schema) {
+            throw ValidationError(
+                "the schema is not valid (it failed to load, or it is empty).");
         }
 
         // Parse the text. Throws `json::parse_error` on malformed JSON,
         // which is handled by the catch blocks at the bottom.
         root = json::parse(content);
 
+        // The raw text is no longer needed: everything from here on works on
+        // the parsed tree. Give its memory back now. (`clear()` alone would
+        // keep the capacity, so swap with an empty string instead.) For a
+        // large dataset this avoids holding three copies of the data at
+        // once: the text, the JSON tree and `instances`.
+        std::string().swap(content);
+
         // --------------------------------------------------------------------
         // Root validation: a non-empty array of entries
         // --------------------------------------------------------------------
 
         if (!root.is_array()) {
-            throw ValidationError("Error: root JSON value must be an array.");
+            throw ValidationError("root JSON value must be an array.");
         }
         if (root.empty()) {
-            throw ValidationError("Error: root array must not be empty.");
+            throw ValidationError("root array must not be empty.");
         }
 
         // One sample is produced per entry, so the final size is known and
@@ -963,11 +1066,12 @@ samples::samples(std::istream& _is, const schema& _schema) {
 
             // --- Shape of the label array ----------------------------------
 
-            if (y.empty()) {
-                throw ValidationError(
-                    where + ", element 1: string array must not be empty.");
-            }
             // Every entry must carry exactly one label per configured goal.
+            //
+            // This single test also rejects an EMPTY label array: `k` is
+            // `schema::args.size()`, and the schema was verified valid above,
+            // so `k` is at least 1 and an empty array can never match it.
+            // (A separate "must not be empty" test would be redundant.)
             if (y.size() != k) {
                 throw ValidationError(
                     where + ", element 1: string array must contain exactly " +
@@ -975,20 +1079,20 @@ samples::samples(std::istream& _is, const schema& _schema) {
                     std::to_string(y.size()) + ".");
             }
 
-            // The sample being built. Its name intentionally shadows the
-            // type name `samples::sample` from this point on (legal, but
-            // easy to trip over: `sample.y` below is the variable).
+            // The sample being built. It is called `record` (not `sample`)
+            // so that it does not shadow the type name `samples::sample`,
+            // which would be legal but easy to trip over.
             //
             // `sample::y` starts out filled with the 0xffff "no target"
-            // sentinel (see samples.hpp), so any slot not assigned below
+            // sentinel (see dataset.hpp), so any slot not assigned below
             // keeps that meaning.
-            sample sample;
+            sample record;
 
-            sample.certainty = certainty;
+            record.certainty = certainty;
 
             // --- Labels: strings -> 16-bit target codes --------------------
             //
-            // Each label key must exist in the configuration's `y` map. The
+            // Each label key must exist in the schema's `y` groups. The
             // optional returned by `schema::id()` is checked explicitly so an
             // unknown key produces a useful validation message instead of a
             // generic `bad_optional_access` error.
@@ -1005,14 +1109,23 @@ samples::samples(std::istream& _is, const schema& _schema) {
                     throw ValidationError(
                         where + ", element 1, string index " +
                         std::to_string(j) + ": label key '" + key +
-                        "' is not defined in configuration.y.");
+                        "' is not defined in schema.y.");
                 }
-                sample.y[j] = *id;
+                record.y[j] = *id;
             }
 
             // --- Attributes: JSON integers -> sorted `indexes` -------------
+            //
+            // These are the sample's own attribute indices. They are
+            // unrelated to the index lists in `schema::x`, so nothing here
+            // looks anything up in (or checks anything against) the schema.
+            //
+            // An EMPTY array is valid: a sample may have no attributes. All
+            // of the code below copes with that without special cases
+            // (`reserve(0)` and sorting an empty range do nothing, and the
+            // duplicate loop starts at 1 so it never runs).
 
-            sample.x.reserve(x.size());
+            record.x.reserve(x.size());
 
             for (std::size_t j = 0; j < x.size(); ++j) {
                 int value = 0;
@@ -1024,30 +1137,34 @@ samples::samples(std::istream& _is, const schema& _schema) {
                         where + ", integer index " + std::to_string(j) + ": " +
                         problem + ".");
                 }
-                sample.x.push_back(value);
+                record.x.push_back(value);
             }
 
             // `indexes` is required to be sorted (and non-repeating), so
             // sort now regardless of the order used in the input file.
-            std::sort(sample.x.begin(), sample.x.end());
+            std::sort(record.x.begin(), record.x.end());
 
             // After sorting, equal values are adjacent, so one linear pass
             // comparing neighbours is enough to detect duplicates.
-            // (`x.size()` equals `sample.x.size()` here.)
+            // (`x.size()` equals `record.x.size()` here.)
             for (std::size_t j = 1; j < x.size(); ++j) {
-                if (sample.x[j - 1] == sample.x[j]) {
+                if (record.x[j - 1] == record.x[j]) {
                     throw ValidationError(where + ", duplicate feature indexes.");
                 }
             }
 
             // The sample is fully validated; move it into the samples
             // instead of copying its vector.
-            instances.push_back(std::move(sample));
+            instances.push_back(std::move(record));
         }
 
-        // Reached only if every entry was accepted. This is the single place
-        // where the load is declared successful.
-        loaded = true;
+        // Reached only if every entry was accepted. There is no separate
+        // success flag: the early `return` skips the cleanup code after the
+        // handlers, which must run ONLY on failure (the same technique
+        // `schema::schema` uses). A failure always ends in a handler below,
+        // and execution then falls through to that cleanup; success returns
+        // here, leaving `instances` filled.
+        return;
 
     // ------------------------------------------------------------------------
     // Error reporting
@@ -1058,10 +1175,13 @@ samples::samples(std::istream& _is, const schema& _schema) {
     //   json::parse_error  -> the text is not valid JSON
     //   ValidationError    -> valid JSON, but not the expected structure
     //   json::exception    -> any other nlohmann::json failure
-    //   std::exception     -> anything else (e.g. the I/O error above)
+    //   std::exception     -> anything else (e.g. the unreadable-stream
+    //                         error above, or std::bad_alloc)
+    //   ...                -> any non-standard exception
     //
     // The handlers only report; discarding the partially loaded values is
-    // done once, below, for every failure alike.
+    // done once, below, for every failure alike. (That code is reached only
+    // through a handler, because the success path returned above.)
     // ------------------------------------------------------------------------
     } catch (const json::parse_error& e) {
         std::cerr << "Error: malformed JSON: " << e.what() << '\n';
@@ -1071,10 +1191,19 @@ samples::samples(std::istream& _is, const schema& _schema) {
         std::cerr << "Error: JSON processing failure: " << e.what() << '\n';
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << '\n';
+    } catch (...) {
+        // Last resort: something that does not derive from std::exception.
+        // Catching it is what lets this constructor honour "no exception
+        // escapes" (the same guarantee `schema::schema` gives). The cleanup
+        // below then empties `instances`, exactly as for any other failure.
+        std::cerr << "Error: unknown non-standard exception.\n";
     }
 
     // --------------------------------------------------------------------
     // Cleanup after a failed load
+    //
+    // Reached ONLY on failure: success returned earlier, so no flag test is
+    // needed here.
     //
     // A failure may have happened halfway through the entries, leaving some
     // instances already appended. Empty the samples so that a failed load
@@ -1082,10 +1211,8 @@ samples::samples(std::istream& _is, const schema& _schema) {
     // "not valid". `shrink_to_fit()` also releases the storage reserved up
     // front.
     // --------------------------------------------------------------------
-    if (!loaded) {
-        instances.clear();
-        instances.shrink_to_fit();
-    }
+    instances.clear();
+    instances.shrink_to_fit();
 }
 
 } // namespace PhantomX::Dataset
