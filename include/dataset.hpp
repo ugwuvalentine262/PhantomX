@@ -13,9 +13,12 @@
 //    - a `schema` describes WHAT can appear: the label keys ("y"), how labels
 //      are grouped into target arguments ("args"), and the goal;
 //    - `samples` holds the concrete training records. Their labels are
-//      checked against the schema's "y" keys, but their attribute indices
-//      (`sample::x`) are NOT related to the index lists stored in
-//      `schema::x` and are never checked against them.
+//      checked against the schema's "y" keys. Their attribute indices
+//      (`sample::x`) live in the SAME index space as the index lists stored
+//      in `schema::x` and `schema::y`: the learner intersects them with each
+//      other, so an index means the same attribute everywhere. The loader
+//      does not verify this; keeping the three consistent is the
+//      responsibility of whoever produces the schema and the samples.
 //
 //  Everything is declared here and implemented in dataset.cpp. There is no
 //  separate schema.cpp or samples.cpp.
@@ -311,10 +314,12 @@ struct samples {
         // no repeats, each in [0, INT_MAX] (the loader sorts them and rejects
         // repeats and out-of-range values).
         //
-        // These are plain per-sample indices. They are NOT related to the
-        // index lists held in `schema::x`, and the loader neither checks nor
-        // maps them against that table. The list MAY be empty: a sample with
-        // no attributes is valid.
+        // These indices share one index space with the index lists held in
+        // `schema::x` and `schema::y` (an index denotes the same attribute
+        // in all three); the learner intersects them with those lists. The
+        // loader neither checks nor maps them against the schema, so the
+        // producer of the data must keep them consistent. The list MAY be
+        // empty: a sample with no attributes is valid.
         indexes x;
 
         // The target codes, one per goal. A slot left at the sentinel
@@ -389,7 +394,8 @@ public:
     //     the schema's "y";
     //   - attributes: non-negative integers in [0, INT_MAX], without
     //     repeats, in any order (they are sorted on load). The array MAY be
-    //     empty. They are NOT checked against `schema::x`.
+    //     empty. They must use the same index space as `schema::x` and
+    //     `schema::y`, but the loader does not check this against `schema::x`.
     //
     // A stream that is already in a failed state (failbit or badbit set)
     // when the constructor starts is rejected up front, before anything is

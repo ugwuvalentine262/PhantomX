@@ -913,8 +913,9 @@ std::size_t samples::size() const {
 //   4. Validate the document's overall shape (non-empty array).
 //   5. For every entry, validate its shape, convert the certainty ("c"),
 //      convert the labels ("y") into target codes, convert the attribute
-//      indices ("x"; the list may be empty and is NOT checked against
-//      `schema::x`), and append the resulting `sample`.
+//      indices ("x"; the list may be empty; it shares its index space with
+//      `schema::x` and `schema::y` but is not checked against them), and
+//      append the resulting `sample`.
 //   6. Only when every entry was accepted, return from the constructor
 //      right away. That early `return` is the one and only success path.
 //   7. Any failure, for whatever reason and at whatever point, lands in one
@@ -1116,8 +1117,9 @@ samples::samples(std::istream& _is, const schema& _schema) {
 
             // --- Attributes: JSON integers -> sorted `indexes` -------------
             //
-            // These are the sample's own attribute indices. They are
-            // unrelated to the index lists in `schema::x`, so nothing here
+            // These are the sample's own attribute indices. They share one
+            // index space with the index lists in `schema::x` and
+            // `schema::y` (the learner intersects them), but nothing here
             // looks anything up in (or checks anything against) the schema.
             //
             // An EMPTY array is valid: a sample may have no attributes. All

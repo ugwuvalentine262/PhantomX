@@ -106,7 +106,7 @@ struct decision_tree::learner {
         double score = 0.0;
 
         // What the split was made on: `group` is the feature group
-        // (config_.x[group]) and `index` is the position, in the decision
+        // (schema_.x[group]) and `index` is the position, in the decision
         // path, of the group that is intersected with it.
         // (Left uninitialized: set before reading.)
         int index, group;
@@ -187,11 +187,11 @@ struct decision_tree::learner {
 
     // Read-only reference to the dataset used to train the model.
     // The dataset must outlive the learner.
-    const Dataset::samples& dataset_;
+    const Dataset::samples& samples_;
 
     // Feature grouping/configuration data (read-only reference).
     // The config must outlive the learner.
-    const Dataset::schema& config_;
+    const Dataset::schema& schema_;
 
     // The weights of all samples in the dataset.
     // The caller of the constructor already ensures all samples
@@ -360,7 +360,7 @@ public:
     // Constructor.
     // Initializes the learner with a dataset and a configuration/grouping of
     // the attributes and features, as well as the per-sample weights.
-    learner(const Dataset::samples& samples, const Dataset::schema& _schema, const weights&);
+    learner(const Dataset::samples& _samples, const Dataset::schema& _schema, const weights& _weights);
 };
 
 } // namespace PhantomX

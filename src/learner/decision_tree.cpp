@@ -14,7 +14,7 @@
 //  groups of attributes it has been narrowed down to so far. The first group
 //  of a path is the sample's full attribute set; every accepted split appends
 //  one more group, formed by intersecting an existing group of the path with a
-//  feature group from the configuration (config_.x[group]).
+//  feature group from the configuration (schema_.x[group]).
 //
 //  At each node, recursive_greedy_splitting():
 //    1. applies the split that led to this node to the state (apply()),
@@ -91,7 +91,7 @@ int decision_tree::learner::recursive_greedy_splitting(state& _state,
     split best_split;
 
     // Narrow the state down to the branch we are currently working on.
-    _state.apply(config_, _split, _branch);
+    _state.apply(schema_, _split, _branch);
 
     // Build the feature-group candidates for this node. Feature groups are
     // sampled without replacement when max_features_ is enabled, so one group
@@ -102,7 +102,7 @@ int decision_tree::learner::recursive_greedy_splitting(state& _state,
     // extends the paths of the left branch), but all samples inside one
     // branch share the same path structure, so any of them can serve as the
     // reference. Requires `_branch.samples` to be non-empty.
-    std::vector<std::size_t> feature_groups(config_.x.size());
+    std::vector<std::size_t> feature_groups(schema_.x.size());
     std::iota(feature_groups.begin(), feature_groups.end(), 0);
 
     if (max_features_ > 0 &&
@@ -135,7 +135,7 @@ int decision_tree::learner::recursive_greedy_splitting(state& _state,
     // into with empty child branches.
     const bool split_improves_score = best_split.score > _branch.score;
     const bool split_adds_target_argument =
-        _branch.k < config_.args.size() && best_split.score > 0.0;
+        _branch.k < schema_.args.size() && best_split.score > 0.0;
 
     if (split_improves_score || split_adds_target_argument) {
         // The evaluation order of the two recursive calls is unspecified in
@@ -222,7 +222,7 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     const double branch_certainty = std::accumulate(
         _branch.samples.begin(), _branch.samples.end(), 0.0,
         [&](double sum, int sample) {
-            return sum + dataset_[sample].certainty;
+            return sum + samples_[sample].certainty;
         });
     samples_weight_ += branch_certainty;
 
@@ -232,7 +232,7 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     const double branch_weight = std::accumulate(
         _branch.samples.begin(), _branch.samples.end(), 0.0,
         [&](double sum, int sample) {
-            return sum + weights_[sample] * dataset_[sample].certainty;
+            return sum + weights_[sample] * samples_[sample].certainty;
         });
 
     // Only samples in common_elements were classified correctly. Their
@@ -241,7 +241,7 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     const double correct_weight = std::accumulate(
         _branch.common_elements.begin(), _branch.common_elements.end(), 0.0,
         [&](double sum, const Objective::element& element) {
-            return sum + dataset_[element.sample].certainty;
+            return sum + samples_[element.sample].certainty;
         });
     correct_samples_weight_ += correct_weight;
 
@@ -261,7 +261,7 @@ void decision_tree::learner::add_leaf(int _node_idx, const branch& _branch) {
     // objective selected one argument for every configured target (`k` matches
     // the number of configured argument groups) and the branch has a positive
     // objective score. Otherwise it remains an empty, zero-weight leaf.
-    if (_branch.k == config_.args.size() &&  _branch.score > 0.0) {
+    if (_branch.k == schema_.args.size() &&  _branch.score > 0.0) {
         // Leaf weight is derived from branch purity:
         //
         //     purity = objective-score / effective-branch-weight
@@ -413,7 +413,7 @@ decision_tree::learner::state::group::group(const indexes& _indexes)
 // How a branch is scored:
 //   For each branch, a matrix is built where
 //     row    = one leaf group of the path AS IT WOULD BE after the split,
-//     column = one target h (there are `k = config_.args.size()` targets),
+//     column = one target h (there are `k = schema_.args.size()` targets),
 //     cell   = the samples that were routed to this branch and whose target h
 //              shares at least one index with the row's group.
 //   Right branch: the rows are the current leaf groups of the path, unchanged
@@ -465,7 +465,7 @@ decision_tree::learner::split decision_tree::learner::divide(const indexes& _sam
     auto& first = _state.paths.at(_samples.front());
 
     // Number of targets (columns of the matrices).
-    int k = config_.args.size();
+    int k = schema_.args.size();
 
     // intersect would be computed to this buffer.
     indexes temp;
@@ -508,11 +508,11 @@ decision_tree::learner::split decision_tree::learner::divide(const indexes& _sam
                           int _sample,
                           const indexes& _indices) {
         Objective::element element {.sample = _sample
-            , .score = dataset_[_sample].certainty * weights_[_sample]
+            , .score = samples_[_sample].certainty * weights_[_sample]
         };
         for (int h = 0; h < k; h++) {
             if (!set_intersect(_indices,
-                config_.y[dataset_[_sample].y[h]].indexes, temp).empty()) {
+                schema_.y[samples_[_sample].y[h]].indexes, temp).empty()) {
                 _matrix[_row][h].push_back(element);
             }
         }
@@ -525,7 +525,7 @@ decision_tree::learner::split decision_tree::learner::divide(const indexes& _sam
         // uses `temp`, so retaining a reference here would allow matrix
         // construction to overwrite the intersection for the new left group.
         indexes intersect;
-        set_intersect(path[_index].indices, config_.x[_group].indexes, intersect);
+        set_intersect(path[_index].indices, schema_.x[_group].indexes, intersect);
 
         // Route the sample (once) to the right branch if it shares no
         // attribute with the feature group, otherwise to the left branch,
@@ -632,11 +632,11 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
 
     // Train on every dataset sample. The local index vector is intentionally
     // rebuilt for every call so a learner can be reused safely.
-    indexes samples(dataset_.size());
+    indexes samples(samples_.size());
     std::iota(samples.begin(), samples.end(), 0);
 
     // Every sample starts with a path made only of its own attributes.
-    state state(dataset_);
+    state state(samples_);
 
     // Reset the node numbering. The working vectors were transferred to the
     // previous returned tree by std::move, so no explicit clear() is needed.
@@ -684,9 +684,9 @@ decision_tree decision_tree::learner::learn(nlohmann::json& _report) {
 // configuration/grouping of the attributes and features. The hyper-parameters
 // keep their defaults (constraints disabled, growth_ = 2.5) until set through
 // the set_* functions below.
-decision_tree::learner::learner(const Dataset::samples& samples, const Dataset::schema& _schema, const weights& _weights)
-    : dataset_(samples),
-      config_(_schema),
+decision_tree::learner::learner(const Dataset::samples& _samples, const Dataset::schema& _schema, const weights& _weights)
+    : samples_(_samples),
+      schema_(_schema),
       weights_(_weights) {}
 
 // ============================================================================

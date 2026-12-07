@@ -5,19 +5,22 @@
 // of the weights in the intersection of the selected sets.
 
 #include <algorithm>
+#include <bit>      // std::popcount
 #include <cstdint>
 
 #include "objective.hpp"
 
 namespace PhantomX::Objective {
 
+namespace {
+
 // One DP state: the intersection so far plus the cells that produced it.
+// Kept in the anonymous namespace: it is an implementation detail of this file.
 struct state {
     set common_elements;
     coordinates selected_indices;
 };
 
-namespace {
 // ===================================================================
 // Helpers: sorted-set operations
 // ===================================================================
@@ -181,4 +184,4 @@ result solve(const matrix& matrix, int k) {
     return result;
 }
 
-}  // namespace PhantomX
+}  // namespace PhantomX::Objective
