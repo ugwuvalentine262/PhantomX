@@ -53,8 +53,8 @@
 #include <numeric>    // std::iota
 #include <random>     // random feature selection
 
-#include "decision_tree.hpp"  // the learner declaration (and decision_tree)
-#include "objective.hpp"      // Objective::solve and weighted objective types
+#include <learner/decision_tree.hpp>  // the learner declaration (and decision_tree)
+#include <learner/objective.hpp>      // Objective::solve and weighted objective types
 
 namespace PhantomX {
 

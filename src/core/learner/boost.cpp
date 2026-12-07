@@ -19,8 +19,8 @@
 #include <numeric>
 #include <utility>
 
-#include "decision_tree.hpp"
-#include "boost.hpp"
+#include <learner/decision_tree.hpp>
+#include <learner/boost.hpp>
 
 namespace PhantomX {
 

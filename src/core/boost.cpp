@@ -51,8 +51,6 @@
 //
 // ============================================================================
 
-#include <boost.hpp>
-
 #include <algorithm>
 #include <cstdint>
 #include <sstream>
@@ -61,12 +59,12 @@
 #include <utility>
 #include <vector>
 
-#include <picosha2/picosha2.h>
-
+#include <boost.hpp>
 #include <dataset.hpp>
-#include "serialization.hpp"
+#include <thinker/boost.hpp>
 
-#include "thinker/boost.hpp"
+#include "picosha2.h"
+#include "serialization.hpp"
 
 namespace PhantomX {
 

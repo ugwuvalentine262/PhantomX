@@ -288,9 +288,7 @@
                                // (<angle brackets> = searched for on the compiler's include paths)
 #include <dataset.hpp>         // PhantomX::Dataset::schema
 
-#include "boost.hpp"           // a DIFFERENT file with the same name: the boosting LEARNING ALGORITHM
-                               // (the training side). "Quotes" make the compiler look next to this
-                               // source file first, which is how it finds this one and not the model header.
+#include <thinker/boost.hpp>   // a DIFFERENT file with the same name: the boosting PREDICTION ALGORITHM.
 
 // Everything below lives in an anonymous namespace. That keeps these helpers
 // private to this file: no other source file can see or collide with them.

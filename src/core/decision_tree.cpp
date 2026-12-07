@@ -70,7 +70,7 @@
 #include <utility>
 #include <vector>
 
-#include <picosha2/picosha2.h>
+#include "picosha2.h"
 #include "serialization.hpp"
 
 namespace PhantomX {

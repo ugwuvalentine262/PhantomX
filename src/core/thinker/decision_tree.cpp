@@ -16,7 +16,7 @@
 //
 // ============================================================================
 
-#include "decision_tree.hpp"
+#include <thinker/decision_tree.hpp>
 
 #include <limits>
 

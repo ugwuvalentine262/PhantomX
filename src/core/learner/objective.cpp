@@ -8,7 +8,7 @@
 #include <bit>      // std::popcount
 #include <cstdint>
 
-#include "objective.hpp"
+#include <learner/objective.hpp>
 
 namespace PhantomX::Objective {
 

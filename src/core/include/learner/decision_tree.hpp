@@ -34,7 +34,6 @@
 #include <dataset.hpp>        // declares Dataset::schema and Dataset::samples
 #include <nlohmann/json.hpp>
 
-#include "dataset.hpp"
 #include "objective.hpp"
 
 namespace PhantomX {

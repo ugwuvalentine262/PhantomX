@@ -9,7 +9,7 @@
 //
 // ============================================================================
 
-#include "boost.hpp"
+#include <thinker/boost.hpp>
 
 namespace PhantomX {
 
