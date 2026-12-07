@@ -52,8 +52,16 @@ NATS_ROOT ?=
 OPENSSL_ROOT_DIR ?=
 CMAKE_PREFIX_PATH ?=
 
-.PHONY: build
+.PHONY: build clean
 
 # Configure and build in one invocation. The line must begin with a tab.
 build:
 	$(CMAKE) -S . -B "$(BUILD_DIR)" $(GENERATOR_ARGUMENT) -DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) -DCMAKE_PREFIX_PATH="$(CMAKE_PREFIX_PATH)" -DNATS_ROOT="$(NATS_ROOT)" -DOPENSSL_ROOT_DIR="$(OPENSSL_ROOT_DIR)" -DOPENSSL_USE_STATIC_LIBS=TRUE && $(CMAKE) --build "$(BUILD_DIR)" --parallel
+
+# Delete the whole build directory (generated files and binaries) so the next
+# `make` starts from a clean configure. `cmake -E rm -rf` is used instead of
+# the shell's `rm -rf` because it behaves the same on Linux, macOS and Windows,
+# and it does not fail when the directory does not exist. The line must begin
+# with a tab.
+clean:
+	$(CMAKE) -E rm -rf "$(BUILD_DIR)"

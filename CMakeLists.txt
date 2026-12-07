@@ -1,18 +1,32 @@
 cmake_minimum_required(VERSION 3.20)
 
 # ============================================================================
-#  PhantomX build configuration
+#  PhantomX - root build script
 # ============================================================================
 #
-#  This project produces two command-line programs:
+#  Layout of the repository (only the parts that matter to the build):
 #
-#    phantomx-learner  - trains models, offline or through NATS;
-#    phantomx-thinker  - serves predictions through NATS.
+#    CMakeLists.txt              <- this file: global settings + dependencies
+#    src/core/                   <- static library `phantomx-core`
+#      CMakeLists.txt
+#      include/                  <- public headers of the library
+#    src/tools/                  <- the command-line programs
+#      CMakeLists.txt            <- settings shared by both programs
+#      common/                   <- headers used by both programs
+#      learner/                  <- `phantomx-learner` (project PhantomXLearner)
+#      thinker/                  <- `phantomx-thinker` (project PhantomXThinker)
 #
-#  Both programs use the same model/data implementation files, but each has a
-#  different algorithm-side main/helper implementation. Keeping the source
-#  lists explicit below makes it difficult to accidentally link the learner
-#  implementation into the thinker, or vice versa.
+#  What this file does
+#  -------------------
+#
+#    1. Declares the root project (PhantomX) and its version.
+#    2. Sets build-wide options: C++ standard, output folder, warnings.
+#    3. Finds the third-party dependencies (OpenSSL, Threads, NATS) ONCE, so
+#       that a missing dependency fails the configure step immediately.
+#    4. Adds the two sub-folders, `core` first and `tools` second.
+#
+#  Everything set here (variables, compile options) is inherited by the
+#  sub-folders added with add_subdirectory(), so they do not repeat it.
 #
 #  Dependencies
 #  ------------
@@ -43,7 +57,10 @@ cmake_minimum_required(VERSION 3.20)
 #
 # ============================================================================
 
-project(PhantomX VERSION 1.0 LANGUAGES CXX)
+# The root project. Its version describes the PhantomX suite as a whole and is
+# INDEPENDENT of the versions of the learner and thinker programs (those are
+# declared in their own CMakeLists.txt files). Format: MAJOR.MINOR.PATCH.
+project(PhantomX VERSION 1.0.0 LANGUAGES CXX)
 
 # The source uses C++17-compatible features, but C++20 is the supported build
 # mode. Requiring the standard prevents a compiler from silently selecting an
@@ -52,13 +69,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Make the build tree easier to understand when configuring from a clean copy.
+# Put every executable in <build>/bin so they are easy to find. Because this
+# variable is set before the sub-folders are added, it applies to the
+# executables defined in src/tools/.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # -----------------------------------------------------------------------------
 # Compiler diagnostics
 # -----------------------------------------------------------------------------
 
+# add_compile_options() applies to every target created from here on, in this
+# folder and in all sub-folders, so the core library and both programs get the
+# same warnings.
 if(MSVC)
     # /W4 gives useful diagnostics without turning third-party headers into
     # fatal errors. /permissive- asks MSVC to follow standard C++ more closely.
@@ -121,112 +143,26 @@ endif()
 message(STATUS "PhantomX: NATS target = cnats::nats_static")
 
 # -----------------------------------------------------------------------------
-# Shared PhantomX implementation
+# Sub-folders
 # -----------------------------------------------------------------------------
 
-set(PHANTOMX_COMMON_SOURCES
-    src/dataset.cpp
-    src/decision_tree.cpp
-    src/boost.cpp
-)
+# The core library comes first because the programs in src/tools link against
+# the `phantomx-core` target it defines. (CMake would also accept the opposite
+# order, but this order mirrors the dependency direction and is easier to read.)
+add_subdirectory(src/core)
 
-set(PHANTOMX_COMMON_INCLUDE_DIRS
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-)
-
-# Common model/data code is kept in a library so the two executables do not
-# duplicate it and so link errors identify missing implementation files.
-add_library(phantomx-core STATIC ${PHANTOMX_COMMON_SOURCES})
-target_include_directories(phantomx-core PUBLIC ${PHANTOMX_COMMON_INCLUDE_DIRS})
-target_compile_features(phantomx-core PUBLIC cxx_std_20)
-
-# -----------------------------------------------------------------------------
-# Platform libraries required by static NATS/OpenSSL
-# -----------------------------------------------------------------------------
-
-set(PHANTOMX_PLATFORM_LIBRARIES Threads::Threads)
-
-if(WIN32)
-    # NATS uses Winsock. Static OpenSSL/NATS builds may also require these
-    # Windows system libraries depending on how the dependency was compiled.
-    list(APPEND PHANTOMX_PLATFORM_LIBRARIES
-        ws2_32
-        advapi32
-        crypt32
-        bcrypt
-    )
-elseif(UNIX)
-    # dl is needed by some Unix OpenSSL/NATS builds; CMAKE_DL_LIBS is empty on
-    # platforms where it is not needed.
-    if(CMAKE_DL_LIBS)
-        list(APPEND PHANTOMX_PLATFORM_LIBRARIES ${CMAKE_DL_LIBS})
-    endif()
-endif()
-
-set(PHANTOMX_TLS_LIBRARIES
-    OpenSSL::SSL
-    OpenSSL::Crypto
-)
-
-# -----------------------------------------------------------------------------
-# Learner executable
-# -----------------------------------------------------------------------------
-
-add_executable(phantomx-learner
-    src/learner/main.cpp
-    src/learner/boost.cpp
-    src/learner/decision_tree.cpp
-    src/learner/objective.cpp
-    # boost::evaluate(), which is used by the learner while growing the
-    # ensemble, delegates to the thinker implementation. These two files are
-    # therefore required even in the learner executable.
-    src/thinker/boost.cpp
-    src/thinker/decision_tree.cpp
-)
-
-target_include_directories(phantomx-learner PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/learner"
-)
-
-target_link_libraries(phantomx-learner PRIVATE
-    phantomx-core
-    cnats::nats_static
-    ${PHANTOMX_TLS_LIBRARIES}
-    ${PHANTOMX_PLATFORM_LIBRARIES}
-)
-
-# -----------------------------------------------------------------------------
-# Thinker executable
-# -----------------------------------------------------------------------------
-
-add_executable(phantomx-thinker
-    src/thinker/main.cpp
-    src/thinker/boost.cpp
-    src/thinker/decision_tree.cpp
-)
-
-target_include_directories(phantomx-thinker PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/thinker"
-)
-
-target_link_libraries(phantomx-thinker PRIVATE
-    phantomx-core
-    cnats::nats_static
-    ${PHANTOMX_TLS_LIBRARIES}
-    ${PHANTOMX_PLATFORM_LIBRARIES}
-)
+# The programs: phantomx-learner and phantomx-thinker.
+add_subdirectory(src/tools)
 
 # -----------------------------------------------------------------------------
 # Final configure-time summary
 # -----------------------------------------------------------------------------
 
 message(STATUS "")
-message(STATUS "PhantomX configuration complete")
+message(STATUS "PhantomX ${PhantomX_VERSION} configuration complete")
 message(STATUS "  C++ standard: C++${CMAKE_CXX_STANDARD}")
 message(STATUS "  Output directory: ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-message(STATUS "  Targets: phantomx-learner, phantomx-thinker")
+message(STATUS "  Targets: phantomx-core, phantomx-learner, phantomx-thinker")
 message(STATUS "  NATS: static library requested")
 message(STATUS "  OpenSSL: static libraries requested")
 message(STATUS "")

@@ -16,7 +16,8 @@ You need:
 
 - CMake 3.20 or newer
 - A C++20 compiler
-- Ninja, if using the provided Makefile defaults
+- Optionally Ninja or another CMake generator (select it with
+  `make CMAKE_GENERATOR=Ninja`; otherwise CMake picks the platform default)
 - A NATS C installation that exports the static CMake target
   `cnats::nats_static`
 - OpenSSL development libraries
@@ -61,6 +62,47 @@ build/bin/phantomx-thinker.exe
 ```
 
 On non-Windows systems, the executable names do not include `.exe`.
+
+To delete the build directory and start from a clean configure:
+
+```sh
+make clean
+```
+
+## Project layout
+
+```text
+CMakeLists.txt   root project (PhantomX): shared settings and dependencies
+Makefile         one-command build wrapper
+samples/         example schema, samples and runtime configurations
+src/
+  core/          static library phantomx-core (the inbuilt library)
+    include/       public headers of the library
+  tools/
+    common/        headers shared by both programs (chunk_transfer.hpp)
+    learner/       phantomx-learner (project PhantomXLearner)
+    thinker/       phantomx-thinker (project PhantomXThinker)
+```
+
+The core library contains the dataset, decision-tree, and boosting code for
+both the learning and the prediction side. `phantomx-learner` and
+`phantomx-thinker` are thin command-line front ends that link it, together
+with NATS and OpenSSL.
+
+### Versions
+
+The root project and each program have their own, independent
+`MAJOR.MINOR.PATCH` version, declared in the `project()` command of the
+matching `CMakeLists.txt`. The core library has no version of its own.
+
+| Component | Declared in | Compile definitions |
+| --- | --- | --- |
+| PhantomX (root) | `CMakeLists.txt` | none |
+| `phantomx-learner` | `src/tools/learner/CMakeLists.txt` | `PHANTOMX_LEARNER_VERSION_MAJOR`, `_MINOR`, `_PATCH` |
+| `phantomx-thinker` | `src/tools/thinker/CMakeLists.txt` | `PHANTOMX_THINKER_VERSION_MAJOR`, `_MINOR`, `_PATCH` |
+
+The compile definitions are plain integers available to the program's C++
+code.
 
 ## Sample files
 
@@ -209,7 +251,7 @@ numbered chunks and reassembles them on the receiving side:
 Every chunk is one NATS message made of a 32-byte header (transfer id, total
 payload size, the marker `PXCH`, chunk index, chunk count, and a CRC-32 of the
 whole payload) followed by a slice of the payload. The sender and the receiver
-live in [`chunk_transfer.hpp`](include/chunk_transfer.hpp) (`PhantomX::Chunks::publish`
+live in [`chunk_transfer.hpp`](src/tools/common/chunk_transfer.hpp) (`PhantomX::Chunks::publish`
 and `PhantomX::Chunks::receiver`); the top of that file documents the exact
 layout.
 
