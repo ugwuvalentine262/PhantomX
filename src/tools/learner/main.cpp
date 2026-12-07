@@ -10,11 +10,25 @@
 //  It is the training-side twin of the PhantomX-thinker program, which is the
 //  one that later loads these models and uses them to make predictions.
 //
-//  The program has NO built-in defaults for where things live. It must be
-//  started with exactly one argument, the path of a JSON "runtime
-//  configuration" file:
+//  The program has NO built-in defaults for where things live. To do any real
+//  work it must be started with -c (or --config) followed by the path of a
+//  JSON "runtime configuration" file:
 //
-//      PhantomX-learner runtime-config.json
+//      phantomx-learner -c runtime-config.json
+//
+//  COMMAND LINE
+//  ------------
+//      -c, --config <file>   the JSON runtime configuration file (required to
+//                            run; --config=<file> is accepted too)
+//      -h, --help            print the full user manual (usage, modes and the
+//                            runtime JSON templates) to std::cout, then exit 0
+//      -v, --version         print the program version, then exit 0
+//      -a, --author          print the author's name, then exit 0
+//
+//  Started with no arguments at all, the program only tells the user to run it
+//  with -h or --help. The version printed by -v comes from CMakeLists.txt (see
+//  the PHANTOMX_LEARNER_VERSION_* macros). The help text is print_help() near
+//  the end of this file: keep it in step with the templates in this comment.
 //
 //  The runtime configuration has a field called "mode" that must be either
 //  "offline" or "online". Everything else in that file depends on the mode.
@@ -223,11 +237,13 @@
 //  -------------
 //      0   offline: the run finished and the report was written.
 //          online:  a message arrived on subjects.shutdown.
+//          also:    -h, -v or -a was given and its text was printed.
 //      1   anything else: bad runtime JSON, unreadable or invalid files, a
 //          failed training run (offline), no NATS connection after all
 //          attempts, a lost NATS connection, a failed publish (other than
 //          "too big"), or an unexpected exception.
-//      2   wrong command-line usage (not exactly one argument).
+//      2   wrong command-line usage (no arguments, an unknown option, a missing
+//          option value, or -c/--config repeated or missing).
 //
 //  THREADS AND SHARED STATE (for readers new to this)
 //  --------------------------------------------------
@@ -1731,27 +1747,352 @@ int run_online(const runtime_config& settings) {
     }
 }
 
+// ----------------------------------------------------------------------------
+//  Command line (options, version, author and the help text)
+// ----------------------------------------------------------------------------
+
+// The name the program calls itself in messages (it matches the executable
+// that CMakeLists.txt builds).
+constexpr const char* kProgramName = "phantomx-learner";
+
+// The author/designer printed by -a / --author.
+constexpr const char* kAuthor = "Ugwu Valentine .N";
+
+// The version printed by -v / --version. CMakeLists.txt passes the three
+// numbers of `project(PhantomXLearner VERSION ...)` in as macros, so bumping
+// the version there is all that is needed. PX_STR turns a macro's VALUE into
+// text (the two-step form is the standard trick that makes this work).
+#define PX_STR_(x) #x
+#define PX_STR(x)  PX_STR_(x)
+#if defined(PHANTOMX_LEARNER_VERSION_MAJOR) && \
+    defined(PHANTOMX_LEARNER_VERSION_MINOR) && \
+    defined(PHANTOMX_LEARNER_VERSION_PATCH)
+constexpr const char* kVersion =
+    PX_STR(PHANTOMX_LEARNER_VERSION_MAJOR) "."
+    PX_STR(PHANTOMX_LEARNER_VERSION_MINOR) "."
+    PX_STR(PHANTOMX_LEARNER_VERSION_PATCH);
+#else
+constexpr const char* kVersion = "unknown";   // built without CMake's version macros
+#endif
+
+// What the command line asked for.
+struct command_line {
+    bool show_help = false;                    // -h / --help
+    bool show_version = false;                 // -v / --version
+    bool show_author = false;                  // -a / --author
+    std::optional<std::string> config_path;    // -c / --config <file>
+};
+
+// Reads the command-line arguments into `result`.
+//
+// Returns true when every argument is understood. Otherwise it returns false
+// and `error` explains the first problem. Nothing is printed here, and the
+// configuration file is NOT opened here: this function only looks at the words
+// the user typed.
+//
+// Accepted forms of the configuration option:  -c FILE   --config FILE
+// and --config=FILE. Anything that is not an option (a "stray" word) is
+// refused; since the file name used to be given on its own, the message says
+// that -c / --config is now needed.
+bool parse_command_line(int argc, char* argv[], command_line& result,
+                        std::string& error) {
+    // Stores the file name after checking the option was not repeated and
+    // that the name is not empty. `option` is only used in error messages.
+    auto set_config = [&](const std::string& option, const std::string& value) {
+        if (result.config_path.has_value()) {
+            error = "the configuration file was given more than once";
+            return false;
+        }
+        if (value.empty()) {
+            error = "option '" + option + "' needs a non-empty JSON file name";
+            return false;
+        }
+        result.config_path = value;
+        return true;
+    };
+
+    // argv[0] is the program name, so the real arguments start at index 1.
+    for (int i = 1; i < argc; ++i) {
+        const std::string argument = argv[i];
+
+        if (argument == "-h" || argument == "--help") {
+            result.show_help = true;
+        } else if (argument == "-v" || argument == "--version") {
+            result.show_version = true;
+        } else if (argument == "-a" || argument == "--author") {
+            result.show_author = true;
+        } else if (argument == "-c" || argument == "--config") {
+            // The file name is the NEXT argument. A missing one, or one that
+            // looks like another option (for example "-c -h"), is a mistake.
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {
+                error = "option '" + argument + "' needs a JSON file name after it";
+                return false;
+            }
+            ++i;   // step over the file name we just consumed
+            if (!set_config(argument, argv[i])) {
+                return false;
+            }
+        } else if (argument.rfind("--config=", 0) == 0) {
+            // `rfind(text, 0) == 0` is the usual way to ask "does the string
+            // START with this text?".
+            if (!set_config("--config", argument.substr(9))) {
+                return false;
+            }
+        } else if (argument.size() > 1 && argument[0] == '-') {
+            error = "unknown option '" + argument + "'";
+            return false;
+        } else {
+            error = "unexpected argument '" + argument +
+                    "' (the configuration file must be given with -c or --config)";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Prints the complete user manual to std::cout. It is written as several
+// raw string literals (R"HELP( ... )HELP": everything between the markers is
+// taken exactly as typed, with no escaping needed for quotes or backslashes).
+// If you change the runtime JSON format, update this text, the templates in
+// the big comment at the top of this file, and read_runtime_config() together.
+void print_help() {
+    std::cout << kProgramName << ' ' << kVersion
+              << " - trains PhantomX boosting models, offline (files) or online (NATS)\n";
+
+    std::cout << R"HELP(
+USAGE
+  )HELP" << kProgramName << R"HELP( -c <runtime-config.json>
+  )HELP" << kProgramName << R"HELP( --config <runtime-config.json>
+  )HELP" << kProgramName << R"HELP( -h | -v | -a
+
+OPTIONS
+  -c, --config <file>   JSON runtime configuration file. REQUIRED to run the
+                        program. The form --config=<file> is accepted as well.
+  -h, --help            Print this help text and exit.
+  -v, --version         Print the program version and exit.
+  -a, --author          Print the name of the program's author and exit.
+
+  -h, -v and -a never read the configuration file and exit with status 0.
+  Running the program with no arguments only prints a reminder to use -h.
+
+MODES
+  The runtime configuration has a string field "mode" that is either
+  "offline" or "online". Everything else in the file depends on the mode.
+
+  offline  Files in, files out. The program loads a dataset schema and a
+           trainset and/or a testset, then:
+             - trainset given: trains a model and WRITES it to "model".
+             - testset given:  tests the model on it (the model just trained,
+                               or, when there is no trainset, the model
+                               LOADED from "model").
+           It finishes by producing ONE JSON report with the two fields
+           "training" and "testing" (testing holds dataset_size, accuracy and
+           misclassified_samples, or nulls when there was no testset). The
+           report is printed to std::cout, or written to the file named by
+           "report". Exit status 0 means the run finished and the report was
+           delivered.
+
+  online   A service that listens on NATS (a lightweight messaging system:
+           programs publish to named "subjects" and others subscribe to them).
+             - dataset_host  subject we LISTEN on. Each dataset arrives as a
+                             chunked transfer whose payload is
+                             [schema JSON][samples JSON].
+             - model_host    subject we PUBLISH on. After training we send
+                             [schema JSON][serialized model] (also chunked),
+                             the layout the PhantomX-thinker expects.
+             - shutdown      a message with ANY payload (even an empty one)
+                             stops the program with exit status 0.
+           Datasets are handled one at a time; a dataset arriving while
+           another is being processed is discarded. If the NATS server cannot
+           be reached the program retries as configured, then exits with
+           status 1.
+
+RUNTIME CONFIGURATION: OFFLINE TEMPLATE
+  {
+    "mode": "offline",
+    "schema": "schema.json",
+    "trainset": "trainset.json",
+    "testset": "testset.json",
+    "model": "model.bin",
+    "hyperparameters": {
+      "max_features": "default",
+      "min_samples_leaf": "default",
+      "min_samples_split": "default",
+      "growth_rate": "default",
+      "max_population": "default",
+      "min_accuracy": "default"
+    },
+    "log": null,
+    "report": null
+  }
+
+  "mode"             required, "offline".
+  "schema"           required, path of the dataset schema file (see DATASET
+                     SCHEMA below).
+  "model"            required, path of the model file: written when training,
+                     read when only testing.
+  "trainset"         optional, path of the training dataset.
+  "testset"          optional, path of the test dataset.
+                     At least one of "trainset" and "testset" must be given.
+  "hyperparameters"  required when "trainset" is given (all six keys, see
+                     HYPERPARAMETERS); may be left out for a test-only run.
+  "log"              optional, file name for error output (see LOGGING).
+  "report"           optional, file name for the JSON report; without it the
+                     report goes to std::cout.
+
+RUNTIME CONFIGURATION: ONLINE TEMPLATE
+  {
+    "mode": "online",
+    "nats": {"address": "127.0.0.1", "port": 4222},
+    "subjects": {
+      "dataset_host": "phantomx.dataset",
+      "model_host": "phantomx.model",
+      "shutdown": "phantomx.shutdown"
+    },
+    "retry": {"delay_ms": 1000, "attempts": 5},
+    "limits": {
+      "max_dataset_bytes": "default",
+      "max_model_bytes": "default",
+      "dataset_pending_bytes": 536870912
+    },
+    "hyperparameters": {
+      "max_features": "default",
+      "min_samples_leaf": "default",
+      "min_samples_split": "default",
+      "growth_rate": "default",
+      "max_population": 20,
+      "min_accuracy": 0.95
+    },
+    "log": null
+  }
+
+  "mode"             required, "online".
+  "nats"             required: "address" (text) and "port" (1 to 65535).
+  "subjects"         required: "dataset_host", "model_host" and "shutdown"
+                     (non-empty subject names).
+  "retry"            required: "attempts" = TOTAL connection attempts (1 or
+                     more; the first try counts) and "delay_ms" = pause between
+                     attempts (capped at one hour).
+  "limits"           required, all three members present, each a whole number
+                     of bytes (1 or more) or "default" (1 GiB, 1073741824):
+                       max_dataset_bytes      largest dataset payload accepted.
+                       max_model_bytes        largest trained model published;
+                                              a bigger one is logged and
+                                              dropped. Keep it equal to the
+                                              thinker's limits.max_model_bytes.
+                       dataset_pending_bytes  NATS queue size for the dataset
+                                              subscription (at most
+                                              2147483647). Too small a queue
+                                              can drop chunks of big datasets.
+  "hyperparameters"  required, all six keys (see HYPERPARAMETERS).
+  "log"              optional, file name for error output (see LOGGING).
+
+HYPERPARAMETERS
+  The six tuning knobs of the learning algorithm. Every key must be present;
+  each value is a number or the string "default" (keep the learner's own
+  built-in value):
+    max_features, min_samples_leaf, min_samples_split, max_population
+        whole numbers that fit in a C++ int (write 3, not 3.0)
+    growth_rate, min_accuracy
+        finite decimal numbers that fit in a C++ float
+  The learner itself rejects values that make no sense (for example
+  max_population must be greater than 0) when training starts.
+
+DATASET SCHEMA (the offline "schema" file, and the first half of every
+online dataset message)
+  This is NOT the runtime configuration: it describes the data. It must hold
+  x, y, args and goal_id; the program never invents a goal_id, it comes from
+  this file and travels with the model.
+  {
+    "goal_id": 0,
+    "x": {"feature_group": [0]},
+    "y": {"label_group": [0]},
+    "args": [["label_group"]]
+  }
+
+OPTIONAL FIELDS
+  A JSON null may be written instead of "trainset", "testset", "log" or
+  "report"; null means "feature off", exactly like leaving the field out.
+  An empty string is an error, not a way to switch a field off.
+
+LOGGING
+  Errors go to std::cerr and informational messages to std::clog. If "log"
+  names a file, error output is appended to that file instead of the console.
+  Problems found while reading the runtime JSON itself are still printed on
+  the console, because the file name is only known after reading it.
+
+EXIT STATUSES
+  0   offline: the run finished and the report was delivered.
+      online:  a message arrived on the shutdown subject.
+      Also: -h, -v or -a was given and its text was printed.
+  1   anything else: bad runtime JSON, unreadable or invalid files, a failed
+      training run, no NATS connection after all attempts, a lost connection,
+      a failed publish (other than "model too big") or an unexpected error.
+  2   wrong command-line usage (no arguments, an unknown option, a missing
+      option value, -c/--config repeated or missing).
+
+EXAMPLES
+  )HELP" << kProgramName << R"HELP( -c runtime-config.json
+  )HELP" << kProgramName << R"HELP( --config runtime-config.json
+  )HELP" << kProgramName << R"HELP( --version
+)HELP";
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    // Deployment-specific settings must come from the supplied JSON file.
-    // Refuse both missing and extra command-line arguments. (argv[0] is the
-    // program name, so exactly one real argument means argc == 2.)
-    if (argc != 2) {
-        std::cerr << "usage: PhantomX-learner <runtime-config.json>\n";
+    // Run with nothing at all: point the user at the help text.
+    if (argc < 2) {
+        std::cerr << "no arguments given; run '" << kProgramName
+                  << " -h' or '" << kProgramName
+                  << " --help' for more information\n";
         return 2;
     }
 
-    // Step 1: read and validate the runtime JSON. Errors here still go to the
+    // Step 1: understand the command line.
+    command_line options;
+    std::string error;
+    if (!parse_command_line(argc, argv, options, error)) {
+        std::cerr << error << "\nrun '" << kProgramName
+                  << " -h' or '" << kProgramName
+                  << " --help' for more information\n";
+        return 2;
+    }
+
+    // Step 2: the information options. They need no configuration file, so
+    // they are answered before anything is read. Help wins over the others.
+    if (options.show_help) {
+        print_help();
+        return 0;
+    }
+    if (options.show_version || options.show_author) {
+        if (options.show_version) {
+            std::cout << kProgramName << " version " << kVersion << '\n';
+        }
+        if (options.show_author) {
+            std::cout << "Author: " << kAuthor << '\n';
+        }
+        return 0;
+    }
+
+    // Deployment-specific settings must come from the supplied JSON file, so
+    // -c / --config is mandatory for real work.
+    if (!options.config_path.has_value()) {
+        std::cerr << "missing required option -c/--config <runtime-config.json>\n"
+                     "run '" << kProgramName << " -h' or '" << kProgramName
+                  << " --help' for more information\n";
+        return 2;
+    }
+
+    // Step 3: read and validate the runtime JSON. Errors here still go to the
     // normal console because the log file name is not known yet.
     runtime_config settings;
-    std::string error;
-    if (!read_runtime_config(argv[1], settings, error)) {
+    if (!read_runtime_config(*options.config_path, settings, error)) {
         std::cerr << error << '\n';
         return 1;
     }
 
-    // Step 2: optional log redirect. A failure is only a warning: the
+    // Step 4: optional log redirect. A failure is only a warning: the
     // redirect leaves stderr untouched when it fails, so the warning is still
     // visible on the console.
     if (settings.log_file.has_value()) {
@@ -1762,7 +2103,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Step 3: run the selected mode. The try/catch is the last safety net: any
+    // Step 5: run the selected mode. The try/catch is the last safety net: any
     // exception that escaped the code above is logged here, and the program
     // ends with a clean status 1 instead of crashing.
     try {
