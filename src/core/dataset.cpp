@@ -58,6 +58,27 @@ namespace PhantomX::Dataset {
 namespace {
 
 // ----------------------------------------------------------------------------
+// ValidationError
+//
+// Exception type used for all semantic (structural/value) validation
+// failures during schema and samples loading. Derives from std::runtime_error so
+// callers that already catch std::runtime_error do not need to change.
+//
+// Note: it is thrown and caught INSIDE the `schema` and `samples`
+// constructors; it never propagates out of either of them. It is exposed so
+// that the validation helpers in dataset.cpp (and any tests of them) can
+// share one type.
+// ----------------------------------------------------------------------------
+class ValidationError : public std::runtime_error {
+public:
+
+    // Constructs a ValidationError carrying the specified human-readable
+    // message.
+    explicit ValidationError(const std::string& message)
+        : std::runtime_error(message) {}
+};
+
+// ----------------------------------------------------------------------------
 // Hashing
 // ----------------------------------------------------------------------------
 
