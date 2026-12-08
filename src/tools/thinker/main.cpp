@@ -688,6 +688,10 @@ bool decode_input(const std::string& payload, indexes& sample) {
         std::int32_t value = 0;
         // A truncated payload or a negative index is invalid.
         if (!read_binary(stream, value) || value < 0) return false;
+        // The prediction engine treats indexes as a sorted set. Reject an
+        // unsorted or repeated index here rather than passing an invalid set
+        // to the two-pointer intersection code.
+        if (!sample.empty() && value <= sample.back()) return false;
         sample.push_back(static_cast<int>(value));
     }
 
@@ -781,6 +785,10 @@ std::unique_ptr<loaded_model> load_model(const std::string& payload) {
         // boost::read() then consumes the remaining serialized model bytes.
         result->model = std::make_unique<boost>();
         if (!result->model->read(stream)) return nullptr;
+
+        // A model payload is exactly [JSON configuration][serialized model].
+        // Do not silently accept bytes appended after the authenticated model.
+        if (stream.peek() != std::char_traits<char>::eof()) return nullptr;
 
         // Finally create the predictor that will answer inputs. It keeps
         // references to the model and configuration created above.

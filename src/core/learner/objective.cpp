@@ -101,8 +101,21 @@ bool insertWithDominance(std::vector<state>& bucket, state&& candidate) {
 // ===================================================================
 
 result solve(const matrix& matrix, int k) {
+    // Validate the public function's preconditions defensively. In particular,
+    // do not index matrix[0] or shift by an unchecked column count.
+    if (matrix.empty() || k <= 0) return {};
+
     const std::size_t columns = matrix[0].size();
     const std::size_t rows = matrix.size();
+    if (columns == 0 || columns > 20 ||
+        static_cast<std::size_t>(k) > rows ||
+        static_cast<std::size_t>(k) > columns) {
+        return {};
+    }
+    for (const auto& row : matrix) {
+        if (row.size() != columns) return {};
+    }
+
     const std::uint32_t maskCount = std::uint32_t{1} << columns;  // columns <= 20: no overflow
     const int target = k;
 
