@@ -287,3 +287,16 @@ The thinker and the online learner require a `retry` object:
 If every attempt fails, the program exits with status 1. For the thinker, an
 attempt also fails if a subscription cannot be created. Once connected, neither
 program reconnects: losing the connection for good ends it with status 1.
+
+## Acknowledgements
+
+PhantomX includes and uses the following third-party components:
+
+- [nlohmann/json](https://github.com/nlohmann/json), by Niels Lohmann, used for
+  JSON parsing and serialization. It is distributed under the MIT License.
+- [picosha2](https://github.com/okdshin/PicoSHA2), by okdshin, used for SHA-256
+  hashing in the model serialization code. It is distributed under the MIT
+  License.
+
+The original license notices are retained in
+`src/core/include/nlohmann/json.hpp` and `src/core/picosha2.h`.
